@@ -2433,7 +2433,7 @@ static apr_status_t init_vhost(conn_rec *c, SSL *ssl, const char *servername)
  * This callback function is executed when OpenSSL encounters an extended
  * client hello with a server name indication extension ("SNI", cf. RFC 6066).
  */
-int ssl_callback_ServerNameIndication(SSL *ssl, int *al, modssl_ctx_t *mctx)
+int ssl_callback_ServerNameIndication(SSL *ssl, int *al, void *arg)
 {
     conn_rec *c = (conn_rec *)SSL_get_app_data(ssl);
     apr_status_t status = init_vhost(c, ssl, NULL);
