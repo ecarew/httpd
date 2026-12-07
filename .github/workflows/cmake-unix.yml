@@ -1,0 +1,84 @@
+name: CMake (Linux, macOS)
+
+# The Unix CMake build (build/cmake/HttpdUnix.cmake): configure, build,
+# install, then start httpd and fetch a page over HTTP and HTTPS
+# (test/cmake-unix-smoke.sh).
+
+on:
+  push:
+    branches: [ "**" ]
+    paths-ignore:
+      - 'docs/**'
+      - STATUS
+      - CHANGES
+      - README*
+      - '**.md'
+      - changes-entries/*
+      - .asf.yaml
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - STATUS
+      - CHANGES
+      - README*
+      - '**.md'
+      - changes-entries/*
+      - .asf.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install prerequisites (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config \
+            libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev \
+            zlib1g-dev libsystemd-dev
+          echo "CMAKE_ARGS=" >> "$GITHUB_ENV"
+
+      - name: Install prerequisites (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja pkgconf apr apr-util pcre2 openssl@3
+          {
+            printf "CMAKE_ARGS=-DOPENSSL_ROOT_DIR=%s" "$(brew --prefix openssl@3)"
+            printf " -DAPR_CONFIG=%s/bin/apr-1-config" "$(brew --prefix apr)"
+            printf " -DAPU_CONFIG=%s/bin/apu-1-config\n" "$(brew --prefix apr-util)"
+          } >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-cmake -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$HOME/httpd" $CMAKE_ARGS
+
+      - name: Build
+        run: cmake --build build-cmake
+
+      - name: Install
+        run: cmake --install build-cmake
+
+      - name: Smoke test
+        run: bash test/cmake-unix-smoke.sh "$HOME/httpd"
