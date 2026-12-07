@@ -2,7 +2,7 @@ name: Linux
 
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "**" ]
     paths-ignore:
       - 'docs/**'
       - STATUS
@@ -378,7 +378,7 @@ jobs:
           # which need TLS renegotiation or TLS 1.3 post-handshake auth, which
           # AWS-LC does not offer on the server side.
           - name: AWS-LC
-            config: --enable-mods-shared=most --enable-maintainer-mode --disable-md --disable-http2 --disable-ldap --disable-crypto
+            config: --enable-mods-shared=most --disable-md --disable-http2 --disable-ldap --disable-crypto
             env: |
               TEST_AWSLC=v5.15.0
               APR_VERSION=1.7.6
