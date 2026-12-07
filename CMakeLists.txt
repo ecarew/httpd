@@ -25,6 +25,13 @@ INCLUDE(CheckSymbolExists)
 INCLUDE(CheckCSourceCompiles)
 INCLUDE("build/build-modules-c.cmake")
 
+# Unix (Linux, macOS) builds are described in build/cmake/HttpdUnix.cmake;
+# everything below this point is the Windows build.
+IF(NOT WIN32)
+  INCLUDE("build/cmake/HttpdUnix.cmake")
+  RETURN()
+ENDIF()
+
 FIND_PACKAGE(LibXml2)
 FIND_PACKAGE(Lua51)
 FIND_PACKAGE(OpenSSL)
