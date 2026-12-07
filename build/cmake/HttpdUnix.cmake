@@ -126,6 +126,11 @@ find_package(OpenSSL)
 find_package(ZLIB)
 pkg_check_modules(SYSTEMD IMPORTED_TARGET libsystemd)
 
+# Installed httpd and modules keep an RPATH to libraries outside the
+# system directories, such as an AWS-LC or OpenSSL given by
+# OPENSSL_ROOT_DIR, so they run without LD_LIBRARY_PATH.
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+
 # ---------------------------------------------------------------- checks
 
 cmake_push_check_state(RESET)
@@ -193,8 +198,15 @@ if(OPENSSL_FOUND)
                         HAVE_ENGINE_LOAD_BUILTIN_ENGINES)
   endif()
   check_symbol_exists(RAND_egd openssl/rand.h HAVE_RAND_EGD)
+  # AWS-LC reports an OpenSSL 1.1.1 version number, so name it.
+  check_symbol_exists(OPENSSL_IS_AWSLC openssl/ssl.h HTTPD_TLS_IS_AWSLC)
   cmake_pop_check_state()
-  message(STATUS "TLS library for mod_ssl: ${OPENSSL_INCLUDE_DIR} (${OPENSSL_VERSION})")
+  if(HTTPD_TLS_IS_AWSLC)
+    set(HTTPD_TLS_NAME "AWS-LC")
+  else()
+    set(HTTPD_TLS_NAME "OpenSSL ${OPENSSL_VERSION}")
+  endif()
+  message(STATUS "TLS library for mod_ssl: ${HTTPD_TLS_NAME} in ${OPENSSL_INCLUDE_DIR}")
 endif()
 if(SYSTEMD_FOUND)
   set(HAVE_SYSTEMD 1)
@@ -582,5 +594,9 @@ list(LENGTH HTTPD_BUILT_MODULES nmods)
 message(STATUS "")
 message(STATUS "httpd Unix CMake build: ${nmods} modules (${HTTPD_MODULES}), MPMs ${HTTPD_MPMS}")
 message(STATUS "  install prefix ........ : ${CMAKE_INSTALL_PREFIX}")
-message(STATUS "  mod_ssl ............... : ${OPENSSL_FOUND}")
+if(OPENSSL_FOUND)
+  message(STATUS "  mod_ssl ............... : ${HTTPD_TLS_NAME}")
+else()
+  message(STATUS "  mod_ssl ............... : no TLS library found")
+endif()
 message(STATUS "  modules ............... : ${HTTPD_BUILT_MODULES}")
