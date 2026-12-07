@@ -2,7 +2,7 @@ name: CMake (Linux, macOS)
 
 # The Unix CMake build (build/cmake/HttpdUnix.cmake): configure, build,
 # install, then start httpd and fetch a page over HTTP and HTTPS
-# (test/cmake-unix-smoke.sh).
+# (test/cmake-unix-smoke.sh), with OpenSSL and with AWS-LC.
 
 on:
   push:
@@ -43,6 +43,15 @@ jobs:
             os: ubuntu-latest
           - name: macOS
             os: macos-latest
+          # AWS-LC as it is usually deployed: on Linux built from a
+          # pinned release into its own prefix (shared, with an RPATH);
+          # on macOS Homebrew's keg-only formula.
+          - name: Linux, AWS-LC
+            os: ubuntu-latest
+            awslc: v5.15.0
+          - name: macOS, AWS-LC
+            os: macos-latest
+            awslc: homebrew
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     name: ${{ matrix.name }}
@@ -69,6 +78,38 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
 
+      - name: Cache AWS-LC (Linux)
+        if: runner.os == 'Linux' && matrix.awslc
+        id: awslc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/aws-lc
+          key: aws-lc-${{ matrix.awslc }}-${{ matrix.os }}
+
+      - name: Build AWS-LC (Linux)
+        if: runner.os == 'Linux' && matrix.awslc && steps.awslc-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth=1 -b ${{ matrix.awslc }} -q https://github.com/aws/aws-lc "$RUNNER_TEMP/aws-lc"
+          cmake -S "$RUNNER_TEMP/aws-lc" -B "$RUNNER_TEMP/aws-lc-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
+            -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX="$HOME/aws-lc" \
+            -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH="$HOME/aws-lc/lib"
+          cmake --build "$RUNNER_TEMP/aws-lc-build"
+          cmake --install "$RUNNER_TEMP/aws-lc-build"
+
+      - name: Use AWS-LC
+        if: matrix.awslc
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install aws-lc
+            root="$(brew --prefix aws-lc)"
+          else
+            root="$HOME/aws-lc"
+          fi
+          # Replaces any -DOPENSSL_ROOT_DIR set above; the last one wins.
+          echo "CMAKE_ARGS=$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root" >> "$GITHUB_ENV"
+          echo "AWSLC_ROOT=$root" >> "$GITHUB_ENV"
+
       - name: Configure
         run: |
           cmake -S . -B build-cmake -G Ninja \
@@ -79,6 +120,20 @@ jobs:
 
       - name: Install
         run: cmake --install build-cmake
+
+      # Make sure mod_ssl was built with, and loads, AWS-LC and not the
+      # system OpenSSL (Ubuntu's libssl-dev has the same library names).
+      - name: Check mod_ssl uses AWS-LC
+        if: matrix.awslc
+        run: |
+          grep "^HTTPD_TLS_IS_AWSLC:INTERNAL=1" build-cmake/CMakeCache.txt
+          if [ "$RUNNER_OS" = macOS ]; then
+            otool -L "$HOME/httpd/modules/mod_ssl.so" | tee libs.txt
+          else
+            ldd "$HOME/httpd/modules/mod_ssl.so" | tee libs.txt
+          fi
+          grep -q "$(cd "$AWSLC_ROOT" && pwd -P)/lib/libssl" libs.txt \
+            || grep -q "$AWSLC_ROOT/lib/libssl" libs.txt
 
       - name: Smoke test
         run: bash test/cmake-unix-smoke.sh "$HOME/httpd"
