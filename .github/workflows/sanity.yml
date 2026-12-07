@@ -8,7 +8,7 @@ name: Sanity
 
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "**" ]
     paths-ignore:
       - STATUS
       - CHANGES
