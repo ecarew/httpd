@@ -376,7 +376,7 @@ jobs:
               PYTEST_ARGS=modules/ssl modules/http2
           # -------------------------------------------------------------------------
           # Fork addition (tls/*): mod_ssl against AWS-LC.  Leaves out the tests
-          # which need TLS renegotiation or TLS 1.3 post-handshake auth, which
+          # which need TLS renegotiation or TLS 1.3 post-handshake auth (pha.t), which
           # AWS-LC does not offer on the server side.
           - name: AWS-LC
             config: --enable-mods-shared=most --disable-md --disable-http2 --disable-ldap --disable-crypto
@@ -385,7 +385,7 @@ jobs:
               APR_VERSION=1.7.6
               APU_VERSION=1.6.5
               APU_CONFIG="--without-crypto"
-              TESTS=t/apache t/modules t/http11 t/protocol t/filter t/ssl/all.t t/ssl/headers.t t/ssl/http.t t/ssl/ocsp.t t/ssl/pha.t t/ssl/v2.t t/security/CVE-2003-0542.t t/security/CVE-2004-0747.t t/security/CVE-2004-0811.t t/security/CVE-2004-0940.t t/security/CVE-2004-0942.t t/security/CVE-2004-0958.t t/security/CVE-2004-0959.t t/security/CVE-2005-2491.t t/security/CVE-2005-2700.t t/security/CVE-2005-3352.t t/security/CVE-2005-3357.t t/security/CVE-2006-5752.t t/security/CVE-2007-5000.t t/security/CVE-2007-6388.t t/security/CVE-2008-2364.t t/security/CVE-2009-1195.t t/security/CVE-2009-1890.t t/security/CVE-2011-3368-rewrite.t t/security/CVE-2011-3368.t t/security/CVE-2017-7659.t t/security/CVE-2020-1927.t
+              TESTS=t/apache t/modules t/http11 t/protocol t/filter t/ssl/all.t t/ssl/headers.t t/ssl/http.t t/ssl/ocsp.t t/ssl/v2.t t/security/CVE-2003-0542.t t/security/CVE-2004-0747.t t/security/CVE-2004-0811.t t/security/CVE-2004-0940.t t/security/CVE-2004-0942.t t/security/CVE-2004-0958.t t/security/CVE-2004-0959.t t/security/CVE-2005-2491.t t/security/CVE-2005-2700.t t/security/CVE-2005-3352.t t/security/CVE-2005-3357.t t/security/CVE-2006-5752.t t/security/CVE-2007-5000.t t/security/CVE-2007-6388.t t/security/CVE-2008-2364.t t/security/CVE-2009-1195.t t/security/CVE-2009-1890.t t/security/CVE-2011-3368-rewrite.t t/security/CVE-2011-3368.t t/security/CVE-2017-7659.t t/security/CVE-2020-1927.t
           # -------------------------------------------------------------------------
     runs-on: ${{ matrix.os == '' && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 30
