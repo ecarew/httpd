@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "**" ]
     paths-ignore:
       - 'docs/**'
       - STATUS

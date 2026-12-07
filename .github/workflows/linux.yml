@@ -2,7 +2,7 @@ name: Linux
 
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "**" ]
     paths-ignore:
       - 'docs/**'
       - STATUS

@@ -6,7 +6,7 @@ name: CMake (Linux, macOS)
 
 on:
   push:
-    branches: [ "*" ]
+    branches: [ "**" ]
     paths-ignore:
       - 'docs/**'
       - STATUS
