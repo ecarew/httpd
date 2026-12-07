@@ -79,6 +79,11 @@ if test -v TEST_OPENSSL; then
     openssl version
 fi
 
+if test -v TEST_AWSLC; then
+    CONFIG="$CONFIG --with-ssl=$HOME/root/aws-lc"
+    export LDFLAGS="${LDFLAGS-} -Wl,-rpath,$HOME/root/aws-lc/lib"
+fi
+
 if test -v TEST_NGHTTP2; then
     # APACHE_CHECK_NGHTTP2 only yields -L, so an RPATH is needed here or
     # mod_http2.so resolves to the system libnghttp2 at run-time.

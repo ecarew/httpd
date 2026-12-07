@@ -54,6 +54,17 @@ jobs:
             arch: x64
             build-type: Release
             generator: "Ninja"
+            tls: openssl
+          # Fork addition (tls/*): mod_ssl against AWS-LC, built here with
+          # CMake.  Build and load checks only; the pytest suite needs curl
+          # and other vcpkg packages that pull in OpenSSL.
+          - name: AWS-LC
+            triplet: x64-windows-release
+            arch: x64
+            build-type: Release
+            generator: "Ninja"
+            tls: aws-lc
+            awslc: v5.15.0
 
     runs-on: windows-latest
     timeout-minutes: 60
@@ -80,12 +91,32 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: C:\vcpkg-bincache
-          key: vcpkg-${{ matrix.triplet }}-${{ env.ImageVersion }}-${{ hashFiles('.github/workflows/windows.yml', 'test/pyhttpd/install_tools.bat') }}
+          key: vcpkg-${{ matrix.triplet }}-${{ matrix.tls }}-${{ env.ImageVersion }}-${{ hashFiles('.github/workflows/windows.yml', 'test/pyhttpd/install_tools.bat') }}
 
       - name: Install dependencies
+        if: matrix.tls == 'openssl'
         run: |
           New-Item -ItemType Directory -Force -Path C:\vcpkg-bincache | Out-Null
           vcpkg install --triplet ${{ matrix.triplet }} apr[private-headers] apr-util pcre2 openssl nghttp2 curl libxml2 jansson brotli
+
+      # No vcpkg OpenSSL here, so its headers cannot shadow AWS-LC's.
+      - name: Install dependencies (AWS-LC)
+        if: matrix.tls == 'aws-lc'
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\vcpkg-bincache | Out-Null
+          vcpkg install --triplet ${{ matrix.triplet }} apr[private-headers] apr-util pcre2 nghttp2 libxml2 jansson brotli
+
+      # Without NASM, so no assembly: slower crypto, which CI does not mind.
+      - name: Build AWS-LC
+        if: matrix.tls == 'aws-lc'
+        run: |
+          git clone --depth=1 -b ${{ matrix.awslc }} -q https://github.com/aws/aws-lc C:/aws-lc-src
+          cmake -S C:/aws-lc-src -B C:/aws-lc-build -G Ninja `
+              -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF `
+              -DOPENSSL_NO_ASM=1 -DCMAKE_INSTALL_PREFIX=C:/aws-lc
+          cmake --build C:/aws-lc-build
+          cmake --install C:/aws-lc-build
+          echo "OPENSSL_ROOT_DIR=C:/aws-lc" >> $env:GITHUB_ENV
 
       - name: Configure CMake
         run: |
@@ -115,6 +146,7 @@ jobs:
             cmake --install ${{github.workspace}}/build --config ${{ matrix.build-type }}
 
       - name: Install Tools for tests
+        if: matrix.tls == 'openssl'
         env:
           VCPKG_DIR: C:\vcpkg
           VCPKG_TRIPLET: ${{ matrix.triplet }}
@@ -132,12 +164,25 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Check httpd
+        if: matrix.tls == 'openssl'
         run: |
             $env:PATH = "C:\Program Files (x86)\HTTPD\bin;C:\vcpkg\installed\x64-windows\bin;$env:PATH"
             & "C:\Program Files (x86)\HTTPD\bin\httpd.exe" -V
             & "C:\Program Files (x86)\HTTPD\bin\httpd.exe" -t -f "C:\Program Files (x86)\HTTPD\conf\httpd.conf"
 
+      - name: Check httpd and mod_ssl (AWS-LC)
+        if: matrix.tls == 'aws-lc'
+        run: |
+            $env:PATH = "C:\Program Files (x86)\HTTPD\bin;C:\aws-lc\bin;C:\vcpkg\installed\${{ matrix.triplet }}\bin;$env:PATH"
+            $conf = "C:\Program Files (x86)\HTTPD\conf\httpd.conf"
+            Add-Content $conf "`nLoadModule ssl_module modules/mod_ssl.so"
+            & "C:\Program Files (x86)\HTTPD\bin\httpd.exe" -V
+            & "C:\Program Files (x86)\HTTPD\bin\httpd.exe" -t -f $conf
+            & "C:\Program Files (x86)\HTTPD\bin\httpd.exe" -M -f $conf | Select-String ssl_module
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Test httpd
+        if: matrix.tls == 'openssl'
         run: |
             ${{github.workspace}}\test\runtests.bat --httpd "C:\Program Files (x86)\HTTPD\bin\httpd.exe" --conf "C:\Program Files (x86)\HTTPD\conf\httpd.conf" modules -vvvv -x
 

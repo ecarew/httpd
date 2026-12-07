@@ -233,6 +233,23 @@ if test -v TEST_OPENSSL; then
     fi
 fi
 
+# Build the requested AWS-LC release (TEST_AWSLC=<tag>) if it's not
+# already installed.  Shared libraries with an RPATH, like OpenSSL above.
+if test -v TEST_AWSLC; then
+    test -f $HOME/root/aws-lc-is-${TEST_AWSLC} || rm -rf $HOME/root/aws-lc
+    if ! test -d $HOME/root/aws-lc; then
+        mkdir -p build/aws-lc
+        git clone --depth=1 -b ${TEST_AWSLC} -q https://github.com/aws/aws-lc build/aws-lc/src
+        cmake -S build/aws-lc/src -B build/aws-lc/build \
+              -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=ON \
+              -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=$HOME/root/aws-lc \
+              -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_RPATH=$HOME/root/aws-lc/lib
+        cmake --build build/aws-lc/build -j`nproc`
+        cmake --install build/aws-lc/build
+        touch $HOME/root/aws-lc-is-${TEST_AWSLC}
+    fi
+fi
+
 # Build the requested version of nghttp2 if it's not already installed
 # in the cached ~/root; the nghttp/h2load tools come from the package.
 if test -v TEST_NGHTTP2; then

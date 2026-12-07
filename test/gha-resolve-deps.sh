@@ -61,6 +61,10 @@ if test -n "${TEST_OPENSSL-}"; then
     fi
 fi
 
+if test -n "${TEST_AWSLC-}"; then
+    root="${root} aws-lc-${TEST_AWSLC}"
+fi
+
 if test -n "${TEST_NGHTTP2-}"; then
     root="${root} nghttp2-${TEST_NGHTTP2}"
 fi
