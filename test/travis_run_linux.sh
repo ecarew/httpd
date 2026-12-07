@@ -82,6 +82,7 @@ fi
 if test -v TEST_AWSLC; then
     CONFIG="$CONFIG --with-ssl=$HOME/root/aws-lc"
     export LDFLAGS="${LDFLAGS-} -Wl,-rpath,$HOME/root/aws-lc/lib"
+    export CXXFLAGS="${CXXFLAGS-} -I$HOME/root/aws-lc/include"
 fi
 
 if test -v TEST_NGHTTP2; then

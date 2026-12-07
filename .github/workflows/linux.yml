@@ -2,7 +2,8 @@ name: Linux
 
 on:
   push:
-    branches: [ "*" ]
+    # tls/uniqueptr needs AWS-LC; see tls-uniqueptr-linux.yml.
+    branches-ignore: [ "tls/uniqueptr" ]
     paths-ignore:
       - 'docs/**'
       - STATUS

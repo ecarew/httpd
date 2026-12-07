@@ -49,12 +49,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Default
-            triplet: x64-windows-release
-            arch: x64
-            build-type: Release
-            generator: "Ninja"
-            tls: openssl
+          # tls/uniqueptr needs AWS-LC: no OpenSSL job.
           # Fork addition (tls/*): mod_ssl against AWS-LC, built here with
           # CMake.  Build and load checks only; the pytest suite needs curl
           # and other vcpkg packages that pull in OpenSSL.

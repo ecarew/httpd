@@ -19,7 +19,10 @@
 # https://cmake.org/cmake/help/latest/command/cmake_minimum_required.html
 CMAKE_MINIMUM_REQUIRED(VERSION 3.16...3.29)
 
-PROJECT(HTTPD C)
+PROJECT(HTTPD C CXX)
+# modules/ssl/ssl_util_ssl.cpp uses bssl::UniquePtr (AWS-LC/BoringSSL).
+SET(CMAKE_CXX_STANDARD 17)
+SET(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 INCLUDE(CheckSymbolExists)
 INCLUDE(CheckCSourceCompiles)
@@ -625,7 +628,7 @@ SET(mod_ssl_extra_sources
   modules/ssl/ssl_engine_pphrase.c   modules/ssl/ssl_engine_rand.c
   modules/ssl/ssl_engine_vars.c      modules/ssl/ssl_scache.c
   modules/ssl/ssl_util.c             modules/ssl/ssl_util_ocsp.c
-  modules/ssl/ssl_util_ssl.c         modules/ssl/ssl_util_stapling.c
+  modules/ssl/ssl_util_ssl.cpp         modules/ssl/ssl_util_stapling.c
 )
 SET(mod_status_extra_defines         STATUS_DECLARE_EXPORT)
 SET(mod_watchdog_install_lib 1)

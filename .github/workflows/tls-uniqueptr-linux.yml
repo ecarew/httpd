@@ -1,0 +1,168 @@
+name: Linux (tls/uniqueptr)
+
+on:
+  push:
+    branches: [ "tls/uniqueptr" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CFLAGS: "-g"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      # https://infra.apache.org/github-actions-policy.html requires a
+      # job concurrency level of 20 or less.
+      max-parallel: 20
+      matrix:
+        include:
+          - name: AWS-LC, mod_ssl C++ (bssl::UniquePtr)
+            config: --enable-mods-shared=most --enable-maintainer-mode --disable-md --disable-http2 --disable-ldap --disable-crypto
+            env: |
+              CXX=g++
+              CXXFLAGS=-std=c++17 -fno-exceptions -fno-rtti
+              TEST_AWSLC=v5.15.0
+              APR_VERSION=1.7.6
+              APU_VERSION=1.6.5
+              APU_CONFIG="--without-crypto"
+              TESTS=t/apache t/modules t/http11 t/protocol t/filter t/ssl/all.t t/ssl/headers.t t/ssl/http.t t/ssl/ocsp.t t/ssl/pha.t t/ssl/v2.t t/security/CVE-2003-0542.t t/security/CVE-2004-0747.t t/security/CVE-2004-0811.t t/security/CVE-2004-0940.t t/security/CVE-2004-0942.t t/security/CVE-2004-0958.t t/security/CVE-2004-0959.t t/security/CVE-2005-2491.t t/security/CVE-2005-2700.t t/security/CVE-2005-3352.t t/security/CVE-2005-3357.t t/security/CVE-2006-5752.t t/security/CVE-2007-5000.t t/security/CVE-2007-6388.t t/security/CVE-2008-2364.t t/security/CVE-2009-1195.t t/security/CVE-2009-1890.t t/security/CVE-2011-3368-rewrite.t t/security/CVE-2011-3368.t t/security/CVE-2017-7659.t t/security/CVE-2020-1927.t
+    runs-on: ${{ matrix.os == '' && 'ubuntu-latest' || matrix.os }}
+    timeout-minutes: 30
+    env:
+      NOTEST_CFLAGS: ${{ matrix.notest-cflags }}
+      CONFIG: ${{ matrix.config }}
+    name: ${{ matrix.name }}
+    steps:
+    # JOBID names the artifacts uploaded on failure; see "Artifacts" in
+    # README.ci.  IMAGEOS is exported so that it is visible to the env
+    # context, which does not see the runner's own $ImageOS.
+    - name: Set environment variables
+      env:
+        MATRIX_NAME: ${{ matrix.name }}
+      run: |
+        echo "${{ matrix.env }}" >> $GITHUB_ENV
+        echo "IMAGEOS=$ImageOS" >> $GITHUB_ENV
+        # The scripts run "make $MFLAGS"; default it to the number of
+        # CPUs the runner has, unless the matrix entry set it already.
+        grep -q '^MFLAGS=' $GITHUB_ENV || echo "MFLAGS=-j`nproc`" >> $GITHUB_ENV
+        # Use whichever php-fpm the runner image ships, so this doesn't
+        # break when the image moves to a new PHP version, unless the
+        # matrix entry set PHP_FPM already.
+        if ! grep -q '^PHP_FPM=' $GITHUB_ENV; then
+          PHP_FPM=`ls -1 /usr/sbin/php-fpm* 2>/dev/null | sort -V | tail -n1`
+          if test -z "$PHP_FPM"; then
+            echo "::error::No php-fpm found in /usr/sbin"
+            exit 1
+          fi
+          echo "PHP_FPM=$PHP_FPM" >> $GITHUB_ENV
+        fi
+        echo JOBID=`printf '%s-%s' "${{ strategy.job-index }}" "$MATRIX_NAME" \
+           | tr -cs '[:alnum:]._-' '-'` >> $GITHUB_ENV
+    - name: apt refresh
+      run: sudo apt-get -o Acquire::Retries=5 update
+    # cpanminus and perl-doc are only used to build the CPAN modules for
+    # the Perl test framework, and perl-doc drags in around a hundred
+    # packages.  gdb is only used to extract a backtrace from any core
+    # dumped during testing, which includes the pytest suites.
+    - name: Install prerequisites
+      run: sudo apt-get install -o Acquire::Retries=5
+                    libtool-bin libapr1-dev libaprutil1-dev
+                    liblua5.3-dev libbrotli-dev libcurl4-openssl-dev
+                    libnghttp2-dev libjansson-dev libpcre2-dev
+                    ${{ ! ( env.SKIP_TESTING || env.NO_TEST_FRAMEWORK ) && 'cpanminus perl-doc' || '' }}
+                    ${{ ! env.SKIP_TESTING && 'gdb' || '' }}
+                    libsasl2-dev ${{ matrix.pkgs }}
+    - uses: actions/checkout@v6
+    - uses: actions/checkout@v6
+      with:
+        repository: apache/httpd-tests
+        path: test/perl-framework
+        submodules: true
+      if: ${{ ! ( env.SKIP_TESTING || env.NO_TEST_FRAMEWORK ) }}
+    # Sets $ROOTID, identifying the contents of ~/root - left unset for
+    # a job which builds no dependencies from source - and $PERLID,
+    # identifying the perl which the ~/perl5 modules are built against.
+    - name: Resolve dependency versions
+      run: ./test/gha-resolve-deps.sh
+    # Restored here but saved only once the dependencies have been built
+    # successfully, below: a job which fails part-way through building
+    # them would otherwise save a half-built tree under a key which can
+    # never be updated.  Bump the serial in the key to discard the cached
+    # builds and start afresh.
+    - name: Restore installed libraries
+      uses: actions/cache/restore@v5
+      id: cache-libs
+      if: env.ROOTID != ''
+      with:
+        path: ~/root
+        key: cache-libs-2-${{ env.IMAGEOS }}-${{ runner.arch }}-${{ env.ROOTID }}
+    # ~/perl5 does not vary by job: the module list is fixed and the
+    # modules are always built with CC=gcc.  It varies only by the perl
+    # ABI, which $PERLID identifies, and by the module list itself, so
+    # one cache is shared by every job.  Bump the serial in the key to
+    # force a rebuild against current CPAN.
+    - name: Cache CPAN modules
+      uses: actions/cache@v5
+      if: ${{ ! ( env.SKIP_TESTING || env.NO_TEST_FRAMEWORK ) }}
+      with:
+        path: ~/perl5
+        key: cache-cpan-1-${{ env.PERLID }}-${{ runner.arch }}-${{ hashFiles('test/travis_before_linux.sh') }}
+    - name: Configure environment
+      run: ./test/travis_before_linux.sh
+      timeout-minutes: 15
+    - name: Save installed libraries
+      uses: actions/cache/save@v5
+      if: success() && env.ROOTID != '' && steps.cache-libs.outputs.cache-hit != 'true'
+      with:
+        path: ~/root
+        key: ${{ steps.cache-libs.outputs.cache-primary-key }}
+    - uses: actions/upload-artifact@v7
+      if: failure()
+      with:
+        name: config.log-${{ env.JOBID }}
+        path: |
+          /home/runner/build/**/config.log
+    - name: Install uv
+      if: env.TEST_PYTEST == '1'
+      run: |
+        pipx install uv
+        echo "$HOME/.local/bin" >> $GITHUB_PATH
+    - name: Install pebble
+      if: env.TEST_MD == '1'
+      run: |
+        go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest \
+          && go install github.com/letsencrypt/pebble/v2/cmd/pebble-challtestsrv@latest \
+          && echo "$(go env GOPATH)/bin" >> $GITHUB_PATH \
+          || echo "::warning::pebble install failed; modules/md tests will be skipped"
+    - name: Build and test
+      run: ./test/travis_run_linux.sh
+    # Checks the config header in the build tree, so this must follow
+    # the build, and is only useful for a non-VPATH job.
+    - if: ${{ matrix.config-output != '' }}
+      name: Check for expected ap_config_auto.h definitions
+      run: for var in ${{ matrix.config-output }}; do
+             grep --color=always "^#define *${var} *1" include/ap_config_auto.h;
+           done
+    - if: ${{ matrix.config-no-output != '' }}
+      name: Check for unexpected ap_config_auto.h definitions
+      run: for var in ${{ matrix.config-no-output }}; do
+             ! grep --color=always "^#define *${var}" include/ap_config_auto.h;
+           done
+    - uses: actions/upload-artifact@v7
+      if: failure()
+      with:
+        name: error_log-${{ env.JOBID }}
+        path: |
+          **/config.log
+          test/perl-framework/t/logs/error_log
+          test/pytest_suite/t/logs/error_log
+          test/gen/apache/logs/error_log
+          test/gen/failed-tests/**
