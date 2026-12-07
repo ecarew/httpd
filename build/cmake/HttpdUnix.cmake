@@ -63,6 +63,13 @@ find_program(APU_CONFIG NAMES apu-1-config apu-config
 if(NOT APR_CONFIG OR NOT APU_CONFIG)
   message(FATAL_ERROR "apr-1-config and apu-1-config are required; set APR_CONFIG and APU_CONFIG")
 endif()
+# Debian's apr-1-config and apu-1-config find their install location from
+# the path they are run by.  On merged-/usr systems find_program can return
+# /bin/apr-1-config, which they take for a relocated copy, and they then
+# report paths such as -I/bin/apr-1-config/usr/include/apr-1.0.  Run them
+# by their real path.
+get_filename_component(APR_CONFIG "${APR_CONFIG}" REALPATH)
+get_filename_component(APU_CONFIG "${APU_CONFIG}" REALPATH)
 
 function(httpd_config_query out tool)
   execute_process(COMMAND ${tool} ${ARGN} OUTPUT_VARIABLE v
