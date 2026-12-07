@@ -20,11 +20,48 @@
  * | | | | | | (_) | (_| |   \__ \__ \ |
  * |_| |_| |_|\___/ \__,_|___|___/___/_|
  *                      |_____|
- *  ssl_util_ssl.c
+ *  ssl_util_ssl.cpp
  *  Additional Utility Functions for OpenSSL
+ *
+ *  C++ trial (benchmark phase 6): object lifetimes are held by
+ *  bssl::UniquePtr instead of explicit *_free calls and cleanup gotos.
+ *  bssl::UniquePtr exists only in AWS-LC and BoringSSL, so this file
+ *  needs one of them.  Every exported function keeps C linkage and its
+ *  C signature; ownership crosses the C boundary with release().
  */
 
+/* The C++ standard and TLS library headers come first, outside the
+ * extern "C" block below: they contain templates, which cannot have C
+ * linkage.  Their include guards make the later includes from
+ * ssl_private.h no-ops. */
+#include <memory>
+#include <type_traits>
+#include <utility>
+
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_IS_BORINGSSL)
+#error "ssl_util_ssl.cpp needs bssl::UniquePtr (AWS-LC or BoringSSL)"
+#endif
+
+#include <openssl/bio.h>
+#include <openssl/bn.h>
+#include <openssl/crypto.h>
+#include <openssl/dh.h>
+#include <openssl/ec.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/mem.h>
+#include <openssl/pem.h>
+#include <openssl/rand.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509_vfy.h>
+#include <openssl/x509v3.h>
+
+extern "C" {
 #include "ssl_private.h"
+}
 
 /*  _________________________________________________________________
 **
@@ -32,40 +69,41 @@
 **  _________________________________________________________________
 */
 
+namespace {
+
 /* we initialize this index at startup time
  * and never write to it at request time,
  * so this static is thread safe.
  * also note that OpenSSL increments at static variable when
  * SSL_get_ex_new_index() is called, so we _must_ do this at startup.
  */
-static int app_data2_idx = -1;
+int app_data2_idx = -1;
+
+} // namespace
 
 void modssl_init_app_data2_idx(void)
 {
-    int i;
-
     if (app_data2_idx > -1) {
         return;
     }
 
     /* we _do_ need to call this twice */
-    for (i = 0; i <= 1; i++) {
+    for (int i = 0; i <= 1; i++) {
         app_data2_idx =
             SSL_get_ex_new_index(0,
-                                 "Second Application Data for SSL",
-                                 NULL, NULL, NULL);
+                                 const_cast<char *>("Second Application Data for SSL"),
+                                 nullptr, nullptr, nullptr);
     }
 }
 
 void *modssl_get_app_data2(SSL *ssl)
 {
-    return (void *)SSL_get_ex_data(ssl, app_data2_idx);
+    return SSL_get_ex_data(ssl, app_data2_idx);
 }
 
 static void modssl_set_app_data2(SSL *ssl, void *arg)
 {
-    SSL_set_ex_data(ssl, app_data2_idx, (char *)arg);
-    return;
+    SSL_set_ex_data(ssl, app_data2_idx, arg);
 }
 
 void modssl_set_request_app_data(SSL *ssl, request_rec *r)
@@ -85,38 +123,35 @@ void modssl_set_request_app_data(SSL *ssl, request_rec *r)
 
 EVP_PKEY *modssl_read_privatekey(const char *filename, pem_password_cb *cb, void *s)
 {
-    EVP_PKEY *rc;
-    BIO *bioS;
-    BIO *bioF;
-
     /* 1. try PEM (= DER+Base64+headers) */
-    if ((bioS=BIO_new_file(filename, "r")) == NULL)
-        return NULL;
-    rc = PEM_read_bio_PrivateKey(bioS, NULL, cb, s);
-    BIO_free(bioS);
-
-    if (rc == NULL) {
-        /* 2. try DER+Base64 */
-        if ((bioS = BIO_new_file(filename, "r")) == NULL)
-            return NULL;
-
-        if ((bioF = BIO_new(BIO_f_base64())) == NULL) {
-            BIO_free(bioS);
-            return NULL;
-        }
-        bioS = BIO_push(bioF, bioS);
-        rc = d2i_PrivateKey_bio(bioS, NULL);
-        BIO_free_all(bioS);
-
-        if (rc == NULL) {
-            /* 3. try plain DER */
-            if ((bioS = BIO_new_file(filename, "r")) == NULL)
-                return NULL;
-            rc = d2i_PrivateKey_bio(bioS, NULL);
-            BIO_free(bioS);
-        }
+    {
+        bssl::UniquePtr<BIO> file(BIO_new_file(filename, "r"));
+        if (!file)
+            return nullptr;
+        if (EVP_PKEY *rc = PEM_read_bio_PrivateKey(file.get(), nullptr, cb, s))
+            return rc;
     }
-    return rc;
+
+    /* 2. try DER+Base64 */
+    {
+        bssl::UniquePtr<BIO> file(BIO_new_file(filename, "r"));
+        if (!file)
+            return nullptr;
+        bssl::UniquePtr<BIO> chain(BIO_new(BIO_f_base64()));
+        if (!chain)
+            return nullptr;
+        /* The chain now owns the file BIO; in AWS-LC and BoringSSL,
+         * BIO_free (the UniquePtr deleter) frees the whole chain. */
+        BIO_push(chain.get(), file.release());
+        if (EVP_PKEY *rc = d2i_PrivateKey_bio(chain.get(), nullptr))
+            return rc;
+    }
+
+    /* 3. try plain DER */
+    bssl::UniquePtr<BIO> file(BIO_new_file(filename, "r"));
+    if (!file)
+        return nullptr;
+    return d2i_PrivateKey_bio(file.get(), nullptr);
 }
 
 /*  _________________________________________________________________
@@ -127,10 +162,6 @@ EVP_PKEY *modssl_read_privatekey(const char *filename, pem_password_cb *cb, void
 
 int modssl_smart_shutdown(SSL *ssl)
 {
-    int i;
-    int rc;
-    int flush;
-
     /*
      * Repeat the calls, because SSL_shutdown internally dispatches through a
      * little state machine. Usually only one or two iterations should be
@@ -138,9 +169,9 @@ int modssl_smart_shutdown(SSL *ssl)
      * avoid process hangs in case the client played bad with the socket
      * connection and OpenSSL cannot recognize it.
      */
-    rc = 0;
-    flush = !(SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN);
-    for (i = 0; i < 4 /* max 2x pending + 2x data = 4 */; i++) {
+    int rc = 0;
+    bool flush = !(SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN);
+    for (int i = 0; i < 4 /* max 2x pending + 2x data = 4 */; i++) {
         rc = SSL_shutdown(ssl);
         if (rc >= 0 && flush && (SSL_get_shutdown(ssl) & SSL_SENT_SHUTDOWN)) {
             /* Once the close notify is sent through the output filters,
@@ -150,7 +181,7 @@ int modssl_smart_shutdown(SSL *ssl)
                 rc = -1;
                 break;
             }
-            flush = 0;
+            flush = false;
         }
         if (rc != 0)
             break;
@@ -167,44 +198,36 @@ int modssl_smart_shutdown(SSL *ssl)
 /* retrieve basic constraints ingredients */
 BOOL modssl_X509_getBC(X509 *cert, int *ca, int *pathlen)
 {
-    BASIC_CONSTRAINTS *bc;
-    BIGNUM *bn = NULL;
-    char *cp;
-
-    bc = X509_get_ext_d2i(cert, NID_basic_constraints, NULL, NULL);
-    if (bc == NULL)
+    bssl::UniquePtr<BASIC_CONSTRAINTS> bc(static_cast<BASIC_CONSTRAINTS *>(
+        X509_get_ext_d2i(cert, NID_basic_constraints, nullptr, nullptr)));
+    if (!bc)
         return FALSE;
     *ca = bc->ca;
     *pathlen = -1 /* unlimited */;
-    if (bc->pathlen != NULL) {
-        if ((bn = ASN1_INTEGER_to_BN(bc->pathlen, NULL)) == NULL) {
-            BASIC_CONSTRAINTS_free(bc);
+    if (bc->pathlen != nullptr) {
+        bssl::UniquePtr<BIGNUM> bn(ASN1_INTEGER_to_BN(bc->pathlen, nullptr));
+        if (!bn)
             return FALSE;
-        }
-        if ((cp = BN_bn2dec(bn)) == NULL) {
-            BN_free(bn);
-            BASIC_CONSTRAINTS_free(bc);
+        bssl::UniquePtr<char> cp(BN_bn2dec(bn.get()));
+        if (!cp)
             return FALSE;
-        }
-        *pathlen = atoi(cp);
-        OPENSSL_free(cp);
-        BN_free(bn);
+        *pathlen = atoi(cp.get());
     }
-    BASIC_CONSTRAINTS_free(bc);
     return TRUE;
 }
 
+/* Takes ownership of bio, as the C version did. */
 char *modssl_bio_free_read(apr_pool_t *p, BIO *bio)
 {
-    int len = BIO_pending(bio);
-    char *result = NULL;
+    bssl::UniquePtr<BIO> owned(bio);
+    int len = BIO_pending(owned.get());
+    char *result = nullptr;
 
     if (len > 0) {
-        result = apr_palloc(p, len+1);
-        len = BIO_read(bio, result, len);
+        result = static_cast<char *>(apr_palloc(p, len + 1));
+        len = BIO_read(owned.get(), result, len);
         result[len] = NUL;
     }
-    BIO_free(bio);
     return result;
 }
 
@@ -213,20 +236,26 @@ char *modssl_bio_free_read(apr_pool_t *p, BIO *bio)
  * unchanged from the character set. */
 char *modssl_ASN1_STRING_convert(apr_pool_t *p, const ASN1_STRING *asn1str, int raw)
 {
-    BIO *bio;
-    int flags = ASN1_STRFLGS_ESC_CTRL;
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+    if (!bio)
+        return nullptr;
 
-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
-        return NULL;
-
+    unsigned long flags = ASN1_STRFLGS_ESC_CTRL;
     if (!raw) flags |= ASN1_STRFLGS_UTF8_CONVERT;
-    
-    ASN1_STRING_print_ex(bio, asn1str, flags);
 
-    return modssl_bio_free_read(p, bio);
+    ASN1_STRING_print_ex(bio.get(), asn1str, flags);
+
+    return modssl_bio_free_read(p, bio.release());
 }
 
-#define asn1_string_to_utf8(p, a) modssl_ASN1_STRING_convert(p, a, 0)
+namespace {
+
+char *asn1_string_to_utf8(apr_pool_t *p, const ASN1_STRING *a)
+{
+    return modssl_ASN1_STRING_convert(p, a, 0);
+}
+
+} // namespace
 
 /* convert a NAME_ENTRY to UTF8 string */
 char *modssl_X509_NAME_ENTRY_to_string(apr_pool_t *p, const X509_NAME_ENTRY *xsne,
@@ -243,42 +272,42 @@ char *modssl_X509_NAME_ENTRY_to_string(apr_pool_t *p, const X509_NAME_ENTRY *xsn
  */
 char *modssl_X509_NAME_to_string(apr_pool_t *p, const X509_NAME *dn, int maxlen)
 {
-    char *result = NULL;
-    BIO *bio;
-    int len;
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+    if (!bio)
+        return nullptr;
 
-    if ((bio = BIO_new(BIO_s_mem())) == NULL)
-        return NULL;
-    X509_NAME_print_ex(bio, dn, 0, XN_FLAG_RFC2253);
-    len = BIO_pending(bio);
+    char *result = nullptr;
+    X509_NAME_print_ex(bio.get(), dn, 0, XN_FLAG_RFC2253);
+    int len = BIO_pending(bio.get());
     if (len > 0) {
-        result = apr_palloc(p, (maxlen > 0) ? maxlen+1 : len+1);
+        result = static_cast<char *>(
+            apr_palloc(p, (maxlen > 0) ? maxlen + 1 : len + 1));
         if (maxlen > 0 && maxlen < len) {
-            len = BIO_read(bio, result, maxlen);
+            len = BIO_read(bio.get(), result, maxlen);
             if (maxlen > 2) {
                 /* insert trailing ellipsis if there's enough space */
                 apr_snprintf(result + maxlen - 3, 4, "...");
             }
         } else {
-            len = BIO_read(bio, result, len);
+            len = BIO_read(bio.get(), result, len);
         }
         result[len] = NUL;
     }
-    BIO_free(bio);
-
     return result;
 }
 
-static void parse_otherName_value(apr_pool_t *p, ASN1_TYPE *value,
-                                  const char *onf, apr_array_header_t **entries)
+namespace {
+
+void parse_otherName_value(apr_pool_t *p, const ASN1_TYPE *value,
+                           const char *onf, apr_array_header_t **entries)
 {
     const char *str;
-    int nid = onf ? OBJ_txt2nid(onf) : NID_undef;
+    const int nid = onf ? OBJ_txt2nid(onf) : NID_undef;
 
     if (!value || (nid == NID_undef) || !*entries)
        return;
 
-    /* 
+    /*
      * Currently supported otherName forms (values for "onf"):
      * "msUPN" (1.3.6.1.4.1.311.20.2.3): Microsoft User Principal Name
      * "id-on-dnsSRV" (1.3.6.1.5.5.7.8.7): SRVName, as specified in RFC 4985
@@ -293,7 +322,9 @@ static void parse_otherName_value(apr_pool_t *p, ASN1_TYPE *value,
     }
 }
 
-/* 
+} // namespace
+
+/*
  * Return an array of subjectAltName entries of type "type". If idx is -1,
  * return all entries of the given type, otherwise return an array consisting
  * of the n-th occurrence of that type only. Currently supported types:
@@ -305,24 +336,27 @@ static void parse_otherName_value(apr_pool_t *p, ASN1_TYPE *value,
 BOOL modssl_X509_getSAN(apr_pool_t *p, X509 *x509, int type, const char *onf,
                         int idx, apr_array_header_t **entries)
 {
-    STACK_OF(GENERAL_NAME) *names;
-    int nid = onf ? OBJ_txt2nid(onf) : NID_undef;
+    const int nid = onf ? OBJ_txt2nid(onf) : NID_undef;
 
     if (!x509 || (type < GEN_OTHERNAME) ||
         ((type == GEN_OTHERNAME) && (nid == NID_undef)) ||
         (type > GEN_RID) || (idx < -1) ||
         !(*entries = apr_array_make(p, 0, sizeof(char *)))) {
-        *entries = NULL;
+        *entries = nullptr;
         return FALSE;
     }
 
-    if ((names = X509_get_ext_d2i(x509, NID_subject_alt_name, NULL, NULL))) {
-        int i, n = 0;
-        GENERAL_NAME *name;
+    /* The deleter frees the stack and every GENERAL_NAME in it
+     * (sk_GENERAL_NAME_pop_free in the C version). */
+    bssl::UniquePtr<STACK_OF(GENERAL_NAME)> names(
+        static_cast<STACK_OF(GENERAL_NAME) *>(
+            X509_get_ext_d2i(x509, NID_subject_alt_name, nullptr, nullptr)));
+    if (names) {
+        int n = 0;
         const char *utf8str;
 
-        for (i = 0; i < sk_GENERAL_NAME_num(names); i++) {
-            name = sk_GENERAL_NAME_value(names, i);
+        for (size_t i = 0; i < sk_GENERAL_NAME_num(names.get()); i++) {
+            const GENERAL_NAME *name = sk_GENERAL_NAME_value(names.get(), i);
 
             if (name->type != type)
                 continue;
@@ -361,37 +395,37 @@ BOOL modssl_X509_getSAN(apr_pool_t *p, X509 *x509, int type, const char *onf,
             if ((idx != -1) && (n > idx))
                break;
         }
-
-        sk_GENERAL_NAME_pop_free(names, GENERAL_NAME_free);
     }
 
     return apr_is_empty_array(*entries) ? FALSE : TRUE;
 }
 
-/* return an array of (RFC 6125 coined) DNS-IDs and CN-IDs in a certificate */
-static BOOL getIDs(apr_pool_t *p, X509 *x509, apr_array_header_t **ids)
-{
-    MODSSL_X509_NAME_CONST X509_NAME *subj;
-    int i = -1;
+namespace {
 
+/* return an array of (RFC 6125 coined) DNS-IDs and CN-IDs in a certificate */
+BOOL getIDs(apr_pool_t *p, X509 *x509, apr_array_header_t **ids)
+{
     /* First, the DNS-IDs (dNSName entries in the subjectAltName extension) */
     if (!x509 ||
-        (modssl_X509_getSAN(p, x509, GEN_DNS, NULL, -1, ids) == FALSE && !*ids)) {
-        *ids = NULL;
+        (modssl_X509_getSAN(p, x509, GEN_DNS, nullptr, -1, ids) == FALSE && !*ids)) {
+        *ids = nullptr;
         return FALSE;
     }
 
     /* Second, the CN-IDs (commonName attributes in the subject DN) */
-    subj = X509_get_subject_name(x509);
+    MODSSL_X509_NAME_CONST X509_NAME *subj = X509_get_subject_name(x509);
+    int i = -1;
     while ((i = X509_NAME_get_index_by_NID(subj, NID_commonName, i)) != -1) {
-        APR_ARRAY_PUSH(*ids, const char *) = 
+        APR_ARRAY_PUSH(*ids, const char *) =
             modssl_X509_NAME_ENTRY_to_string(p, X509_NAME_get_entry(subj, i), 0);
     }
 
     return apr_is_empty_array(*ids) ? FALSE : TRUE;
 }
 
-/* 
+} // namespace
+
+/*
  * Check if a certificate matches for a particular name, by iterating over its
  * DNS-IDs and CN-IDs (RFC 6125), optionally with basic wildcard matching.
  * If server_rec is non-NULL, some (debug/trace) logging is enabled.
@@ -414,11 +448,9 @@ BOOL modssl_X509_match_name(apr_pool_t *p, X509 *x509, const char *name,
 
     if (getIDs(p, x509, &ids)) {
         const char *cp;
-        int i;
-        char **id = (char **)ids->elts;
-        BOOL is_wildcard;
+        char **id = reinterpret_cast<char **>(ids->elts);
 
-        for (i = 0; i < ids->nelts; i++) {
+        for (int i = 0; i < ids->nelts; i++) {
             if (!id[i])
                 continue;
 
@@ -427,7 +459,8 @@ BOOL modssl_X509_match_name(apr_pool_t *p, X509 *x509, const char *name,
              * in the sense that we require the wildcard character to be
              * THE left-most label (i.e., the ID must start with "*.")
              */
-            is_wildcard = (*id[i] == '*' && *(id[i]+1) == '.') ? TRUE : FALSE;
+            const BOOL is_wildcard =
+                (*id[i] == '*' && *(id[i]+1) == '.') ? TRUE : FALSE;
 
             /*
              * If the ID includes a wildcard character (and the caller is
@@ -473,52 +506,23 @@ BOOL modssl_X509_match_name(apr_pool_t *p, X509 *x509, const char *name,
 **  _________________________________________________________________
 */
 
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
+/* AWS-LC and BoringSSL report OPENSSL_VERSION_NUMBER 1.1.1, so only the
+ * pre-3.0 branches of the C version apply here. */
 DH *modssl_dh_from_file(const char *file)
 {
-    DH *dh;
-    BIO *bio;
-
-    if ((bio = BIO_new_file(file, "r")) == NULL)
-        return NULL;
-    dh = PEM_read_bio_DHparams(bio, NULL, NULL, NULL);
-    BIO_free(bio);
-
-    return dh;
+    bssl::UniquePtr<BIO> bio(BIO_new_file(file, "r"));
+    if (!bio)
+        return nullptr;
+    return PEM_read_bio_DHparams(bio.get(), nullptr, nullptr, nullptr);
 }
-#else
-EVP_PKEY *modssl_dh_pkey_from_file(const char *file)
-{
-    EVP_PKEY *pkey;
-    BIO *bio;
-
-    if ((bio = BIO_new_file(file, "r")) == NULL)
-        return NULL;
-    pkey = PEM_read_bio_Parameters(bio, NULL);
-    BIO_free(bio);
-
-    return pkey;
-}
-#endif
 
 #ifdef HAVE_ECC
 EC_GROUP *modssl_ec_group_from_file(const char *file)
 {
-    EC_GROUP *group;
-    BIO *bio;
-
-    if ((bio = BIO_new_file(file, "r")) == NULL)
-        return NULL;
-#if OPENSSL_VERSION_NUMBER < 0x30000000L
-    group = PEM_read_bio_ECPKParameters(bio, NULL, NULL, NULL);
-#else
-    group = PEM_ASN1_read_bio((void *)d2i_ECPKParameters,
-                              PEM_STRING_ECPARAMETERS, bio,
-                              NULL, NULL, NULL);
-#endif
-    BIO_free(bio);
-
-    return group;
+    bssl::UniquePtr<BIO> bio(BIO_new_file(file, "r"));
+    if (!bio)
+        return nullptr;
+    return PEM_read_bio_ECPKParameters(bio.get(), nullptr, nullptr, nullptr);
 }
 #endif
 
@@ -533,7 +537,7 @@ char *modssl_SSL_SESSION_id2sz(IDCONST unsigned char *id, int idlen,
 {
     if (idlen > SSL_MAX_SSL_SESSION_ID_LENGTH)
         idlen = SSL_MAX_SSL_SESSION_ID_LENGTH;
-        
+
     /* We must ensure not to process more than what would fit in the
      * destination buffer, including terminating NULL */
     if (idlen > (strsize-1) / 2)
@@ -550,76 +554,48 @@ char *modssl_SSL_SESSION_id2sz(IDCONST unsigned char *id, int idlen,
 **  _________________________________________________________________
 */
 
-apr_status_t modssl_read_cert(apr_pool_t *p, 
+apr_status_t modssl_read_cert(apr_pool_t *p,
                               const char *cert_pem, const char *key_pem,
                               pem_password_cb *cb, void *ud,
                               X509 **pcert, EVP_PKEY **pkey)
 {
-    BIO *in;
-    X509 *x = NULL;
-    EVP_PKEY *key = NULL;
-    apr_status_t rv = APR_SUCCESS;
+    *pcert = nullptr;
+    *pkey = nullptr;
 
-    in = BIO_new_mem_buf(cert_pem, -1);
-    if (in == NULL) {
-        rv = APR_ENOMEM;
-        goto cleanup;
-    }
-    
-    x = PEM_read_bio_X509(in, NULL, cb, ud);
-    if (x == NULL) {
-        rv = APR_ENOENT;
-        goto cleanup;
-    }
-    
-    BIO_free(in);
-    in = BIO_new_mem_buf(key_pem? key_pem : cert_pem, -1);
-    if (in == NULL) {
-        rv = APR_ENOMEM;
-        goto cleanup;
-    }
-    key = PEM_read_bio_PrivateKey(in, NULL, cb, ud);
-    if (key == NULL) {
-        rv = APR_ENOENT;
-        goto cleanup;
-    }
-    
-cleanup:
-    if (rv == APR_SUCCESS) {
-        *pcert = x;
-        *pkey = key;
-    }
-    else {
-        *pcert = NULL;
-        *pkey = NULL;
-        if (x) X509_free(x);
-        if (key) EVP_PKEY_free(key);
-    }
-    if (in != NULL) BIO_free(in);
-    return rv;
+    bssl::UniquePtr<BIO> in(BIO_new_mem_buf(cert_pem, -1));
+    if (!in)
+        return APR_ENOMEM;
+    bssl::UniquePtr<X509> x(PEM_read_bio_X509(in.get(), nullptr, cb, ud));
+    if (!x)
+        return APR_ENOENT;
+
+    in.reset(BIO_new_mem_buf(key_pem ? key_pem : cert_pem, -1));
+    if (!in)
+        return APR_ENOMEM;
+    bssl::UniquePtr<EVP_PKEY> key(PEM_read_bio_PrivateKey(in.get(), nullptr, cb, ud));
+    if (!key)
+        return APR_ENOENT;
+
+    /* Success: ownership passes to the caller. */
+    *pcert = x.release();
+    *pkey = key.release();
+    return APR_SUCCESS;
 }
 
 apr_status_t modssl_cert_get_pem(apr_pool_t *p,
                                  X509 *cert1, X509 *cert2,
                                  const char **ppem)
 {
-    apr_status_t rv = APR_ENOMEM;
-    BIO *bio;
+    *ppem = nullptr;
 
-    if ((bio = BIO_new(BIO_s_mem())) == NULL) goto cleanup;
-    if (PEM_write_bio_X509(bio, cert1) != 1) goto cleanup;
-    if (cert2 && PEM_write_bio_X509(bio, cert2) != 1) goto cleanup;
-    rv = APR_SUCCESS;
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+    if (!bio
+        || PEM_write_bio_X509(bio.get(), cert1) != 1
+        || (cert2 && PEM_write_bio_X509(bio.get(), cert2) != 1))
+        return APR_ENOMEM;
 
-cleanup:
-    if (rv != APR_SUCCESS) {
-        *ppem = NULL;
-        if (bio) BIO_free(bio);
-    }
-    else {
-        *ppem = modssl_bio_free_read(p, bio);
-    }
-    return rv;
+    *ppem = modssl_bio_free_read(p, bio.release());
+    return APR_SUCCESS;
 }
 
 void modssl_set_reneg_state(SSLConnRec *sslconn, modssl_reneg_state state)
