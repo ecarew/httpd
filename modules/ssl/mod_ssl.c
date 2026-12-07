@@ -296,7 +296,7 @@ static const command_rec ssl_config_cmds[] = {
                 "SSL stapling option to Force the OCSP Stapling URL")
 #endif
 
-#ifdef HAVE_SSL_CONF_CMD
+#ifdef HAVE_SSL_CTX_PARAMS
     SSL_CMD_SRV(OpenSSLConfCmd, TAKE2,
                 "OpenSSL configuration command")
 #endif

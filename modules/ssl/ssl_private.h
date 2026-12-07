@@ -194,6 +194,15 @@
 
 #if defined(SSL_CONF_FLAG_FILE)
 #define HAVE_SSL_CONF_CMD
+#elif defined(OPENSSL_IS_AWSLC)
+/* AWS-LC has no SSL_CONF API.  SSLOpenSSLConfCmd is still offered, limited
+ * to the commands mapped onto direct SSL_CTX calls in
+ * ssl_init_server_ctx() (currently "Groups" and "Curves"). */
+#define HAVE_SSL_CONF_CMD_SUBSET
+#endif
+
+#if defined(HAVE_SSL_CONF_CMD) || defined(HAVE_SSL_CONF_CMD_SUBSET)
+#define HAVE_SSL_CTX_PARAMS
 #endif
 
 /* session id constness */
@@ -795,7 +804,7 @@ typedef struct {
 } modssl_ticket_key_t;
 #endif
 
-#ifdef HAVE_SSL_CONF_CMD
+#ifdef HAVE_SSL_CTX_PARAMS
 typedef struct {
     const char *name;
     const char *value;
@@ -867,6 +876,8 @@ typedef struct {
 
 #ifdef HAVE_SSL_CONF_CMD
     SSL_CONF_CTX *ssl_ctx_config; /* Configuration context */
+#endif
+#ifdef HAVE_SSL_CTX_PARAMS
     apr_array_header_t *ssl_ctx_param; /* parameters to pass to SSL_CTX */
 #endif
 
@@ -999,7 +1010,7 @@ const char *ssl_cmd_SSLOCSPNoVerify(cmd_parms *cmd, void *dcfg, int flag);
 /* Declare OCSP Responder Certificate File Directive */
 const char *ssl_cmd_SSLOCSPResponderCertificateFile(cmd_parms *cmd, void *dcfg, const char *arg);
 
-#ifdef HAVE_SSL_CONF_CMD
+#ifdef HAVE_SSL_CTX_PARAMS
 const char *ssl_cmd_SSLOpenSSLConfCmd(cmd_parms *cmd, void *dcfg, const char *arg1, const char *arg2);
 #endif
 

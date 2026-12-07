@@ -190,6 +190,8 @@ static void modssl_ctx_init(modssl_ctx_t *mctx, apr_pool_t *p)
     SSL_CONF_CTX_set_flags(mctx->ssl_ctx_config, SSL_CONF_FLAG_FILE);
     SSL_CONF_CTX_set_flags(mctx->ssl_ctx_config, SSL_CONF_FLAG_SERVER);
     SSL_CONF_CTX_set_flags(mctx->ssl_ctx_config, SSL_CONF_FLAG_CERTIFICATE);
+#endif
+#ifdef HAVE_SSL_CTX_PARAMS
     mctx->ssl_ctx_param = apr_array_make(p, 5, sizeof(ssl_ctx_param_t));
 #endif
 
@@ -324,7 +326,7 @@ static void modssl_ctx_cfg_merge(apr_pool_t *p,
     cfgMergeString(srp_unknown_user_seed);
 #endif
 
-#ifdef HAVE_SSL_CONF_CMD
+#ifdef HAVE_SSL_CTX_PARAMS
     cfgMergeArray(ssl_ctx_param);
 #endif
 
@@ -2129,6 +2131,27 @@ const char *ssl_cmd_SSLOpenSSLConfCmd(cmd_parms *cmd, void *dcfg,
     if (strcEQ(arg1, "CipherString")) {
         /* always disable null and export ciphers */
         arg2 = apr_pstrcat(cmd->pool, arg2, ":!aNULL:!eNULL:!EXP", NULL);
+    }
+
+    param = apr_array_push(sc->server->ssl_ctx_param);
+    param->name = arg1;
+    param->value = arg2;
+    return NULL;
+}
+#elif defined(HAVE_SSL_CONF_CMD_SUBSET)
+const char *ssl_cmd_SSLOpenSSLConfCmd(cmd_parms *cmd, void *dcfg,
+                                      const char *arg1, const char *arg2)
+{
+    SSLSrvConfigRec *sc = mySrvConfig(cmd->server);
+    ssl_ctx_param_t *param;
+
+    /* Only the commands ssl_init_server_ctx() can map onto SSL_CTX
+     * calls are accepted; anything else is a configuration error, as
+     * it would be with OpenSSL's SSL_CONF. */
+    if (!strcEQ(arg1, "Groups") && !strcEQ(arg1, "Curves")) {
+        return apr_psprintf(cmd->pool,
+                            "'%s': OpenSSL configuration command not "
+                            "supported with this SSL library", arg1);
     }
 
     param = apr_array_push(sc->server->ssl_ctx_param);

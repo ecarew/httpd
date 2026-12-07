@@ -2173,6 +2173,30 @@ static apr_status_t ssl_init_server_ctx(server_rec *s,
             ssl_log_ssl_error(SSLLOG_MARK, APLOG_EMERG, s);
             return ssl_die(s);
     }
+#elif defined(HAVE_SSL_CONF_CMD_SUBSET)
+    {
+        ssl_ctx_param_t *param = (ssl_ctx_param_t *)sc->server->ssl_ctx_param->elts;
+        int i;
+
+        for (i = 0; i < sc->server->ssl_ctx_param->nelts; i++, param++) {
+            int ok = 0;
+
+            ERR_clear_error();
+            if (strcEQ(param->name, "Groups") || strcEQ(param->name, "Curves")) {
+                ok = SSL_CTX_set1_groups_list(sc->server->ssl_ctx, param->value);
+            }
+            if (ok != 1) {
+                ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO(02407)
+                             "\"SSLOpenSSLConfCmd %s %s\" failed for %s",
+                             param->name, param->value, sc->vhost_id);
+                ssl_log_ssl_error(SSLLOG_MARK, APLOG_EMERG, s);
+                return ssl_die(s);
+            }
+            ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s, APLOGNO(02556)
+                         "\"SSLOpenSSLConfCmd %s %s\" applied to %s",
+                         param->name, param->value, sc->vhost_id);
+        }
+    }
 #endif
 
     if (SSL_CTX_check_private_key(sc->server->ssl_ctx) != 1) {
