@@ -2,7 +2,9 @@ name: CMake (Linux, macOS)
 
 # The Unix CMake build (build/cmake/HttpdUnix.cmake): configure, build,
 # install, then start httpd and fetch a page over HTTP and HTTPS
-# (test/cmake-unix-smoke.sh).
+# (test/cmake-unix-smoke.sh); then build a module with the installed apxs
+# and run the perl test framework, apache/httpd-tests
+# (test/cmake-unix-test-framework.sh).
 
 on:
   push:
@@ -44,7 +46,7 @@ jobs:
           - name: macOS
             os: macos-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -82,3 +84,41 @@ jobs:
 
       - name: Smoke test
         run: bash test/cmake-unix-smoke.sh "$HOME/httpd"
+
+      - name: Check out the perl test framework
+        uses: actions/checkout@v4
+        with:
+          repository: apache/httpd-tests
+          path: test/perl-framework
+          submodules: true
+
+      # The CPAN modules the framework needs, as in linux.yml, built
+      # against the system perl into ~/perl5 and cached per perl version.
+      - name: Perl version
+        run: echo "PERLID=$(perl -e 'print $^V')" >> "$GITHUB_ENV"
+
+      - name: Cache CPAN modules
+        uses: actions/cache@v4
+        with:
+          path: ~/perl5
+          key: cmake-cpan-1-${{ runner.os }}-${{ runner.arch }}-${{ env.PERLID }}
+
+      - name: Install CPAN modules
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install cpanminus
+            export OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          else
+            sudo apt-get install -y cpanminus
+          fi
+          perl "$(command -v cpanm)" --notest --local-lib="$HOME/perl5" \
+            local::lib LWP::Protocol::https LWP::Protocol::AnyEvent::http \
+            ExtUtils::Embed Test::More AnyEvent DateTime HTTP::DAV FCGI \
+            AnyEvent::WebSocket::Client
+          echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
+
+      # matrix.tests, when set, limits the tests run.
+      - name: apxs and perl test framework
+        run: |
+          bash test/cmake-unix-test-framework.sh "$HOME/httpd" \
+            test/perl-framework ${{ matrix.tests }}
