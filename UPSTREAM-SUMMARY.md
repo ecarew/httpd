@@ -108,8 +108,13 @@ unchanged.
 `cmake/unix` merged). CI adds a Linux job that builds AWS-LC v5.15.0
 into its own prefix and checks that mod_ssl links it (not the system
 OpenSSL, which has the same library names) before the smoke test; it
-passes. A macOS job using Homebrew's `aws-lc` is defined but has not run
-yet (no runner was assigned).
+passes. A macOS job using Homebrew's `aws-lc` is defined, but GitHub has
+not yet assigned it a runner (its macOS arm64 runners are short of
+capacity), so it has not run in CI. The same steps run by hand on macOS
+(Apple silicon, Homebrew `aws-lc` 5.15.0) pass: configure finds AWS-LC,
+mod_ssl links Homebrew's AWS-LC libraries, all 90 modules load together,
+and the HTTP and HTTPS fetches succeed. The compiler warnings are the ones
+listed in section 1.
 
 ## 3. An observation from CI
 
