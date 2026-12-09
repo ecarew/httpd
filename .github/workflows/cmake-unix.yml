@@ -59,7 +59,9 @@ jobs:
             libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev \
             zlib1g-dev libsystemd-dev \
             libnghttp2-dev libjansson-dev libcurl4-openssl-dev \
-            liblua5.4-dev libbrotli-dev libxml2-dev libldap-dev
+            liblua5.4-dev libbrotli-dev libxml2-dev libldap-dev \
+            perl-doc
+          # perl-doc: t/filter/case.t serves perlsub.pod through mod_alias.
           echo "CMAKE_ARGS=" >> "$GITHUB_ENV"
 
       - name: Install prerequisites (macOS)
@@ -125,7 +127,12 @@ jobs:
           echo "PERL5LIB=$HOME/perl5/lib/perl5" >> "$GITHUB_ENV"
 
       # matrix.tests, when set, limits the tests run.
+      # heartbeat.t counts mod_heartbeat's multicast packets (239.0.0.1),
+      # which do not arrive on GitHub's macOS runners (none seen); it
+      # passes on Linux runners and on a Mac.
       - name: apxs and perl test framework
+        env:
+          HTTPD_TEST_SKIP: ${{ runner.os == 'macOS' && 't/modules/heartbeat.t' || '' }}
         run: |
           bash test/cmake-unix-test-framework.sh "$HOME/httpd" \
             test/perl-framework ${{ matrix.tests }}

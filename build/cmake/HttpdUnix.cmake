@@ -26,6 +26,7 @@
 #
 # Options (cmake -D...):
 #   HTTPD_MODULES   few | most | all | a list of module names   [most]
+#   HTTPD_MODULES_DISABLE  modules left out of that selection    []
 #   HTTPD_MPMS      MPMs to build as shared modules  [event;worker;prefork]
 #   HTTPD_MPM       MPM loaded by the installed httpd.conf      [event]
 #   APR_CONFIG, APU_CONFIG   apr-1-config / apu-1-config to use
@@ -46,6 +47,8 @@ set(HTTPD_PORT "80" CACHE STRING "Listen port in the installed httpd.conf")
 set(HTTPD_SSLPORT "443" CACHE STRING "SSL port in the installed httpd-ssl.conf")
 option(HTTPD_ENABLE_V4_MAPPED "Allow IPv6 sockets to handle IPv4 connections" ON)
 option(HTTPD_CGID_FDPASSING "mod_cgid: pass the client socket to the CGI daemon" OFF)
+set(HTTPD_MODULES_DISABLE "" CACHE STRING
+    "Modules not to build, even if HTTPD_MODULES selects them")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
@@ -459,6 +462,10 @@ function(httpd_module_wanted name out)
       return()
     endif()
   elseif(NOT name IN_LIST HTTPD_MODULES)
+    return()
+  endif()
+  if(name IN_LIST HTTPD_MODULES_DISABLE)
+    message(STATUS "Module ${name}: skipped (HTTPD_MODULES_DISABLE)")
     return()
   endif()
   foreach(req ${HTTPD_UNIX_MODULE_REQUIRES})
