@@ -630,8 +630,10 @@ AP_DECLARE(const char *) ap_get_server_built(void);
 
 /**
  * The method mask bit to shift for anding with a bitmask.
+ * Unsigned, so that shifting it to the top bit (METHODS - 1) is defined;
+ * the masks themselves stay apr_int64_t, as the 2.4.x ABI has them.
  */
-#define AP_METHOD_BIT ((apr_int64_t)1)
+#define AP_METHOD_BIT ((apr_uint64_t)1)
 /** @} */
 
 
