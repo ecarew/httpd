@@ -10,8 +10,9 @@
 #    copy of the installed httpd.conf with every built module enabled
 #    (except the prefork and worker MPMs), then t/TEST.  The framework
 #    builds its own test modules (c-modules) with apxs.  The ab tests are
-#    left out while the build installs no ab.  Failing tests are run
-#    again with -v.
+#    left out if no ab is installed, and so are the tests named in
+#    $HTTPD_TEST_SKIP.  Failing tests are run again with -v, and the
+#    error log's errors are printed.
 #
 # Usage: test/cmake-unix-test-framework.sh <install-prefix> <framework-dir>
 #            [t/TEST arguments and tests...]
@@ -61,19 +62,33 @@ sed -e "s|^#\(LoadModule .*\)|\1|" \
 echo "$(grep -c '^LoadModule' "$CONF") modules enabled"
 
 cd "$FRAMEWORK"
-# The CMake build does not build the support programs yet: leave out the
-# ab tests (t/SKIP is Apache::Test's list of tests not to run).
-if [ ! -x "$PREFIX/bin/ab" ] && ! grep -qx 't/ab/' t/SKIP 2>/dev/null; then
-    echo 't/ab/' >> t/SKIP
+# Tests not to run (t/SKIP is Apache::Test's list): the ab tests when no
+# ab is installed, and any in $HTTPD_TEST_SKIP (space-separated), for
+# tests the CI machine cannot run.
+skip() {
+    grep -qxF "$1" t/SKIP 2>/dev/null || echo "$1" >> t/SKIP
+}
+if [ ! -x "$PREFIX/bin/ab" ]; then
+    skip 't/ab/'
 fi
+for t in ${HTTPD_TEST_SKIP:-}; do
+    skip "$t"
+done
 perl Makefile.PL -apxs "$APXS" -httpd "$HTTPD" -httpd_conf "$CONF"
 rv=0
 t/TEST "$@" | tee "$WORK/test.log" || rv=$?
 if [ "$rv" -ne 0 ]; then
-    failers="$(awk '/Failed:/ { print $1 }' "$WORK/test.log" | tr '\n' ' ')"
+    # Tests with failures (not those listed only for passing TODO tests).
+    failers="$(awk '/Failed: [1-9]/ { print $1 }' "$WORK/test.log" | sort -u | tr '\n' ' ')"
     if [ -n "$failers" ]; then
         # shellcheck disable=SC2086
         t/TEST -v $failers || true
+    fi
+    # The server's own account, for a server that died or would not start.
+    if [ -f t/logs/error_log ]; then
+        echo "--- t/logs/error_log: emerg, alert, crit and error lines, then the end"
+        grep -E '\[[a-z_0-9]*:(emerg|alert|crit|error)\]' t/logs/error_log | tail -40 || true
+        tail -40 t/logs/error_log
     fi
     exit "$rv"
 fi
