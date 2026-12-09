@@ -1,6 +1,6 @@
 # AWS-LC support and a Unix CMake build for httpd 2.4: summary of a fork
 
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-08
 **Fork:** <https://github.com/ecarew/httpd>, branches based on `2.4.x` at
 `076db7ee40` (2.4.71 development)
 **Status:** nothing has been proposed upstream yet. This summary is to ask
@@ -93,15 +93,37 @@ unchanged.
   found at run time.
 - **TLS library:** `OPENSSL_ROOT_DIR` selects OpenSSL or AWS-LC; the
   configure output names which one was found.
+- **apxs** (`build/cmake/HttpdApxs.cmake`): install puts in place what
+  `make install` does for building modules outside the tree. `bin/apxs`
+  is generated from `support/apxs.in` unchanged and builds with APR's
+  libtool, as with autotools. `build/config_vars.mk` is in its installed
+  form, generated from `build/cmake/config_vars.mk.in`, alongside
+  `rules.mk`, the other `build/*.mk` files and the helper scripts. The
+  public headers include `os.h`, `unixd.h` and the module headers other
+  modules use. The installed headers match an autotools install, and
+  `config_vars.mk` differs only in variables the in-tree build uses.
 - **Tested:** on macOS, 89 modules and 3 MPMs build with no warnings, and
-  static-file latency matches the autotools build. CI on Linux (Ubuntu) and
-  macOS configures, builds, installs, checks that every built module loads
-  together, then starts httpd and fetches a page over HTTP and HTTPS
-  (`test/cmake-unix-smoke.sh`).
-- **Not done yet:** `apxs` and out-of-tree module builds; the support
-  programs (`ab`, `htpasswd`, `apachectl`, ...); modules with extra
-  dependencies (mod_http2, mod_md, mod_lua, mod_brotli, mod_proxy_html,
-  the LDAP modules); BSD; running the perl framework and pytest suites
+  static-file latency matches the autotools build. `apxs -q`, `-g` and
+  `-c -i -a` build, install and enable a module that serves requests.
+  The perl test framework, configured with the CMake-installed apxs (which
+  builds its test modules), gives these results with OpenSSL 3:
+  - `HTTPD_MODULES=most`: 145 files and 5954 tests, all passing.
+  - `HTTPD_MODULES=all`: 146 files and 7207 tests. This matches the
+    autotools baseline, except that `brotli.t` and `lua.t` skip because
+    those modules are not built yet.
+
+  In both runs the `ab` tests are left out, since no `ab` is installed.
+- **CI on Linux (Ubuntu) and macOS** configures, builds and installs, then
+  runs two scripts:
+  - `test/cmake-unix-smoke.sh` checks that every built module loads
+    together, then starts httpd and fetches a page over HTTP and HTTPS.
+  - `test/cmake-unix-test-framework.sh` builds and loads a module with
+    the installed `apxs`, then runs the perl test framework against the
+    install. These steps were added on 2026-12-08, and their first CI run
+    was still in progress when this was written.
+- **Not done yet:** the support programs (`ab`, `htpasswd`, `apachectl`,
+  ...); modules with extra dependencies (mod_http2, mod_md, mod_lua,
+  mod_brotli, mod_proxy_html, the LDAP modules); BSD; the pytest suites
   against a CMake build.
 
 **With AWS-LC (branch `cmake/aws-lc`,** which is `tls/aws-lc` with
@@ -114,7 +136,12 @@ capacity), so it has not run in CI. The same steps run by hand on macOS
 (Apple silicon, Homebrew `aws-lc` 5.15.0) pass: configure finds AWS-LC,
 mod_ssl links Homebrew's AWS-LC libraries, all 90 modules load together,
 and the HTTP and HTTPS fetches succeed. The compiler warnings are the ones
-listed in section 1.
+listed in section 1. In the AWS-LC jobs the perl framework step runs the
+same tests as the autotools AWS-LC job, leaving out the ones that need
+renegotiation (section 1). With `HTTPD_MODULES=most` on macOS, a local
+run of the whole framework against the CMake AWS-LC build had no
+failures outside the tests that need renegotiation and a few known to be
+timing-sensitive.
 
 ## 3. An observation from CI
 
@@ -137,7 +164,8 @@ accounted for.
 1. Is AWS-LC support in mod_ssl of interest, and if so, on `trunk` first
    with a backport proposal for 2.4.x?
 2. Is a Unix CMake build of interest alongside autotools, or only once it
-   covers `apxs` and the full test suites?
+   covers the support programs, the remaining modules and the pytest
+   suites?
 3. Which form do you prefer for proposals: GitHub pull requests against
    apache/httpd, patches on dev@, or Bugzilla?
 4. Would AWS-LC jobs in the project's own CI be welcome, given the tests
