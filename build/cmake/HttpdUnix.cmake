@@ -211,6 +211,11 @@ endif()
 if(SYSTEMD_FOUND)
   set(HAVE_SYSTEMD 1)
   set(HAVE_SYSTEMD_SD_DAEMON_H 1)
+  # sd_watchdog_enabled() is new in systemd 209 (as in acinclude.m4).
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_LIBRARIES ${SYSTEMD_LINK_LIBRARIES})
+  check_function_exists(sd_watchdog_enabled HAVE_SD_WATCHDOG_ENABLED)
+  cmake_pop_check_state()
 endif()
 
 # ---------------------------------------------------------------- generated headers
