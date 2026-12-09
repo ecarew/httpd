@@ -49,6 +49,29 @@ option(HTTPD_ENABLE_V4_MAPPED "Allow IPv6 sockets to handle IPv4 connections" ON
 option(HTTPD_CGID_FDPASSING "mod_cgid: pass the client socket to the CGI daemon" OFF)
 set(HTTPD_MODULES_DISABLE "" CACHE STRING
     "Modules not to build, even if HTTPD_MODULES selects them")
+set(HTTPD_SANITIZE "" CACHE STRING
+    "Sanitizers to build with, as for -fsanitize= (address, undefined, thread, ...)")
+
+option(HTTPD_SANITIZE_RECOVER
+  "Let sanitized processes carry on after a finding, to list them all" OFF)
+
+# Sanitizers, for the server, modules and support programs alike, and for
+# modules built later with apxs (HttpdApxs.cmake).  A finding is fatal
+# (-fno-sanitize-recover) unless HTTPD_SANITIZE_RECOVER is on, so that a
+# test run fails on it.  APR's pools hide most memory errors from
+# AddressSanitizer unless APR itself is built with --enable-pool-debug.
+if(NOT HTTPD_SANITIZE STREQUAL "")
+  if(HTTPD_SANITIZE_RECOVER)
+    set(recover -fsanitize-recover=${HTTPD_SANITIZE})
+  else()
+    set(recover -fno-sanitize-recover=${HTTPD_SANITIZE})
+  endif()
+  set(HTTPD_SANITIZE_FLAGS -fsanitize=${HTTPD_SANITIZE} ${recover}
+      -fno-omit-frame-pointer)
+  add_compile_options(${HTTPD_SANITIZE_FLAGS})
+  add_link_options(-fsanitize=${HTTPD_SANITIZE})
+  message(STATUS "Sanitizers: ${HTTPD_SANITIZE}")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)

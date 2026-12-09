@@ -72,6 +72,17 @@ jobs:
             os: macos-latest
             awslc: homebrew
             tests: *awslc-tests
+          # Sanitizers (HTTPD_SANITIZE), as linux.yml's ASan jobs for the
+          # autotools build.  APR's pools hide most memory errors from
+          # ASan, so the ASan job builds APR with --enable-pool-debug, in
+          # which every allocation is a malloc of its own.
+          - name: Linux, UBSan
+            os: ubuntu-latest
+            sanitize: undefined
+          - name: Linux, ASan, pool-debug
+            os: ubuntu-latest
+            sanitize: address
+            pool-debug: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     name: ${{ matrix.name }}
@@ -90,6 +101,62 @@ jobs:
             perl-doc
           # perl-doc: t/filter/case.t serves perlsub.pod through mod_alias.
           echo "CMAKE_ARGS=" >> "$GITHUB_ENV"
+
+      # APR and APR-util 1.7.x from source, APR with --enable-pool-debug,
+      # cached by the commits built.  httpd keeps an RPATH to them, so
+      # the system libapr1 is not loaded instead.
+      - name: Resolve APR commits
+        if: matrix.pool-debug
+        run: |
+          apr=$(git ls-remote https://github.com/apache/apr.git refs/heads/1.7.x | cut -c1-12)
+          apu=$(git ls-remote https://github.com/apache/apr-util.git refs/heads/1.7.x | cut -c1-12)
+          echo "APR_ID=apr-$apr-apu-$apu" >> "$GITHUB_ENV"
+
+      - name: Cache APR
+        if: matrix.pool-debug
+        id: cache-apr
+        uses: actions/cache@v4
+        with:
+          path: ~/apr
+          key: cmake-apr-pool-debug-1-${{ runner.os }}-${{ runner.arch }}-${{ env.APR_ID }}
+
+      - name: Build APR with pool debugging
+        if: matrix.pool-debug && steps.cache-apr.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y autoconf libtool-bin
+          for name in apr apr-util; do
+            git clone -q --depth 1 --branch 1.7.x \
+              https://github.com/apache/$name.git "$RUNNER_TEMP/$name"
+          done
+          cd "$RUNNER_TEMP/apr"
+          ./buildconf
+          ./configure --prefix="$HOME/apr" --enable-pool-debug
+          make -j"$(nproc)" && make install
+          cd "$RUNNER_TEMP/apr-util"
+          ./buildconf --with-apr="$RUNNER_TEMP/apr"
+          ./configure --prefix="$HOME/apr" --with-apr="$HOME/apr" \
+            --with-crypto --with-openssl --with-ldap
+          make -j"$(nproc)" && make install
+
+      - name: Use APR with pool debugging
+        if: matrix.pool-debug
+        run: |
+          echo "CMAKE_ARGS=$CMAKE_ARGS -DAPR_CONFIG=$HOME/apr/bin/apr-1-config -DAPU_CONFIG=$HOME/apr/bin/apu-1-config" >> "$GITHUB_ENV"
+
+      # Each sanitized process writes its reports to a file of its own
+      # under ~/sanitizer; the last step fails the job if there are any.
+      # A finding stops the process (-fno-sanitize-recover), so the test
+      # that met it fails too.  Leak checking is off: the server leaves
+      # its pools to process exit.
+      - name: Sanitizer options
+        if: matrix.sanitize
+        run: |
+          mkdir -p "$HOME/sanitizer"
+          {
+            echo "CMAKE_ARGS=$CMAKE_ARGS -DHTTPD_SANITIZE=${{ matrix.sanitize }}"
+            echo "ASAN_OPTIONS=log_path=$HOME/sanitizer/asan:detect_leaks=0"
+            echo "UBSAN_OPTIONS=log_path=$HOME/sanitizer/ubsan:print_stacktrace=1"
+          } >> "$GITHUB_ENV"
 
       - name: Install prerequisites (macOS)
         if: runner.os == 'macOS'
@@ -220,3 +287,15 @@ jobs:
         run: |
           bash test/cmake-unix-test-framework.sh "$HOME/httpd" \
             test/perl-framework ${{ matrix.tests }}
+
+      - name: Sanitizer reports
+        if: always() && matrix.sanitize
+        run: |
+          shopt -s nullglob
+          logs=("$HOME"/sanitizer/*)
+          if [ ${#logs[@]} -eq 0 ]; then
+            echo "No sanitizer reports."
+            exit 0
+          fi
+          cat "${logs[@]}"
+          exit 1
