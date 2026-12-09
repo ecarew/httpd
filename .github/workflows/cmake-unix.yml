@@ -135,13 +135,15 @@ jobs:
           fi
           # Replaces any -DOPENSSL_ROOT_DIR set above; the last one wins.
           args="$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root"
-          # mod_md would bring libcurl, and with it the system OpenSSL,
+          # On Linux, leave out the modules that bring the system OpenSSL
           # into the process next to AWS-LC, whose symbols have the same
-          # names; on Linux they would clash.  As linux.yml's AWS-LC job
-          # (--disable-md), leave mod_md out there.  macOS keeps each
-          # library's symbols apart, so mod_md stays.
+          # names: mod_md (through libcurl), mod_session_crypto (APR-util's
+          # OpenSSL crypto driver) and the LDAP modules, as linux.yml's
+          # AWS-LC job does (--disable-md --disable-crypto --disable-ldap).
+          # (Built with them, the first run's httpd died at startup.)  macOS keeps
+          # each library's symbols apart, so they stay there.
           if [ "$RUNNER_OS" = Linux ]; then
-            args="$args -DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON"
+            args="$args -DHTTPD_MODULES_DISABLE=md;session_crypto;ldap;authnz_ldap"
           fi
           echo "CMAKE_ARGS=$args" >> "$GITHUB_ENV"
           echo "AWSLC_ROOT=$root" >> "$GITHUB_ENV"
