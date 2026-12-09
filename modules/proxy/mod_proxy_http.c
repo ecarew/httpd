@@ -924,9 +924,12 @@ static apr_status_t ap_proxy_read_headers(request_rec *r, request_rec *rr,
         while (apr_isspace(*value))
             ++value;            /* Skip to start of value   */
 
-        /* should strip trailing whitespace as well */
-        for (end = &value[strlen(value)-1]; end > value && apr_isspace(*end); --end)
-            *end = '\0';
+        /* should strip trailing whitespace as well (an empty value has
+         * none, and value[strlen(value)-1] would point before it) */
+        if (*value) {
+            for (end = &value[strlen(value)-1]; end > value && apr_isspace(*end); --end)
+                *end = '\0';
+        }
 
         /* make sure we add so as not to destroy duplicated headers
          * Modify headers requiring canonicalisation and/or affected
