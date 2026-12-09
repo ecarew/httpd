@@ -218,6 +218,8 @@ if(SYSTEMD_FOUND)
   cmake_pop_check_state()
 endif()
 
+include(${CMAKE_CURRENT_LIST_DIR}/HttpdModuleDeps.cmake)
+
 # ---------------------------------------------------------------- generated headers
 
 set(HTTPD_GEN ${PROJECT_BINARY_DIR}/generated)
@@ -427,12 +429,16 @@ endforeach()
 
 # Requirements of modules whose configure checks look for a library.  A
 # module that maps to a variable which is false is skipped.  Modules not
-# listed need only APR, APR-util and PCRE.
+# listed need only APR, APR-util and PCRE.  HTTPD_HAVE_* are set in
+# HttpdModuleDeps.cmake.
 set(HTTPD_UNIX_MODULE_REQUIRES
-  ssl:OPENSSL_FOUND  deflate:ZLIB_FOUND  systemd:SYSTEMD_FOUND
-  md:FALSE  http2:FALSE  proxy_http2:FALSE  brotli:FALSE  lua:FALSE
-  proxy_html:FALSE  xml2enc:FALSE  ldap:FALSE  authnz_ldap:FALSE
-  session_crypto:FALSE  socache_dc:FALSE  privileges:FALSE
+  ssl:OPENSSL_FOUND  deflate:ZLIB_FOUND  systemd:SYSTEMD_FOUND)
+foreach(m md http2 proxy_http2 brotli lua proxy_html xml2enc ldap
+          authnz_ldap session_crypto socache_dc privileges)
+  list(APPEND HTTPD_UNIX_MODULE_REQUIRES ${m}:HTTPD_HAVE_${m})
+endforeach()
+list(APPEND HTTPD_UNIX_MODULE_REQUIRES
+  # Windows only, or not part of 2.4.x's Unix build.
   firehose:FALSE  tls:FALSE  isapi:FALSE
   # Built into the httpd binary, below.
   http:FALSE  so:FALSE)
@@ -478,6 +484,8 @@ function(httpd_add_module name)
   add_library(${target} MODULE ${ARGN})
   set_target_properties(${target} PROPERTIES PREFIX "" SUFFIX ".so")
   target_link_libraries(${target} PRIVATE httpd_common ${HTTPD_MOD_${name}_LIBS})
+  target_compile_definitions(${target} PRIVATE ${HTTPD_MOD_${name}_DEFS})
+  target_include_directories(${target} PRIVATE ${HTTPD_MOD_${name}_INCLUDES})
   add_dependencies(${target} test_char_header)
   if(APPLE)
     # Resolve server symbols when httpd loads the module, as libtool does.
@@ -584,18 +592,44 @@ foreach(mpm ${HTTPD_MPMS})
     string(PREPEND load "#LoadModule mpm_${mpm}_module ${rel_libexecdir}/mod_mpm_${mpm}.so\n")
   endif()
 endforeach()
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf/httpd.conf.in conf)
-string(REPLACE "@@LoadModule@@" "${load}" conf "${conf}")
-string(REPLACE "@@ServerRoot@@" "${prefix}" conf "${conf}")
-string(REPLACE "@@Port@@" "${HTTPD_PORT}" conf "${conf}")
-string(REPLACE "@@SSLPort@@" "${HTTPD_SSLPORT}" conf "${conf}")
-foreach(v exp_cgidir exp_htdocsdir rel_logfiledir rel_runtimedir rel_sysconfdir)
-  string(REPLACE "@${v}@" "${${v}}" conf "${conf}")
+# httpd.conf and extra/*.conf from docs/conf/*.in, with configure's
+# substitutions (@exp_*@, @rel_*@) and those of "make install"
+# (@@ServerRoot@@, @@Port@@, @@SSLPort@@, @@LoadModule@@).  As "make
+# install" does, each goes to conf/original/ and, only if not there yet,
+# to conf/, so local changes survive a reinstall.
+file(GLOB HTTPD_CONF_IN RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf
+     ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf/httpd.conf.in
+     ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf/extra/*.conf.in)
+set(HTTPD_CONF_FILES "")
+foreach(in ${HTTPD_CONF_IN})
+  string(REGEX REPLACE "\\.in$" "" out "${in}")
+  file(READ ${CMAKE_CURRENT_SOURCE_DIR}/docs/conf/${in} conf)
+  string(REPLACE "@@LoadModule@@" "${load}" conf "${conf}")
+  string(REPLACE "@@ServerRoot@@" "${prefix}" conf "${conf}")
+  string(REPLACE "@@Port@@" "${HTTPD_PORT}" conf "${conf}")
+  string(REPLACE "@@SSLPort@@" "${HTTPD_SSLPORT}" conf "${conf}")
+  foreach(v exp_cgidir exp_errordir exp_htdocsdir exp_iconsdir exp_logfiledir
+            exp_manualdir exp_runtimedir exp_sysconfdir
+            rel_logfiledir rel_runtimedir rel_sysconfdir)
+    string(REPLACE "@${v}@" "${${v}}" conf "${conf}")
+  endforeach()
+  file(WRITE ${HTTPD_GEN}/conf/${out} "${conf}")
+  get_filename_component(sub "${out}" DIRECTORY)
+  install(FILES ${HTTPD_GEN}/conf/${out}
+          DESTINATION ${rel_sysconfdir}/original/${sub})
+  list(APPEND HTTPD_CONF_FILES ${out})
 endforeach()
-file(WRITE ${HTTPD_GEN}/httpd.conf "${conf}")
-install(FILES ${HTTPD_GEN}/httpd.conf DESTINATION ${rel_sysconfdir})
+install(CODE "
+  foreach(f ${HTTPD_CONF_FILES})
+    set(dest \"\$ENV{DESTDIR}${exp_sysconfdir}/\${f}\")
+    if(NOT EXISTS \"\${dest}\")
+      message(STATUS \"Installing: \${dest}\")
+      configure_file(\"${HTTPD_GEN}/conf/\${f}\" \"\${dest}\" COPYONLY)
+    endif()
+  endforeach()")
 
 include(${CMAKE_CURRENT_LIST_DIR}/HttpdApxs.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/HttpdSupport.cmake)
 
 list(LENGTH HTTPD_BUILT_MODULES nmods)
 message(STATUS "")

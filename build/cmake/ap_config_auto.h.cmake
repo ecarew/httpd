@@ -90,4 +90,17 @@
 #cmakedefine HAVE_SYSTEMD_SD_DAEMON_H 1
 #cmakedefine HAVE_SD_WATCHDOG_ENABLED 1
 
+/* suexec (configure's --with-suexec-* options) */
+#cmakedefine SUEXEC_BIN "@SUEXEC_BIN@"
+#cmakedefine AP_HTTPD_USER "@AP_HTTPD_USER@"
+#cmakedefine AP_USERDIR_SUFFIX "@AP_USERDIR_SUFFIX@"
+#cmakedefine AP_DOC_ROOT "@AP_DOC_ROOT@"
+#cmakedefine AP_UID_MIN @AP_UID_MIN@
+#cmakedefine AP_GID_MIN @AP_GID_MIN@
+#cmakedefine AP_LOG_EXEC "@AP_LOG_EXEC@"
+#cmakedefine AP_LOG_SYSLOG 1
+#cmakedefine HAVE_VSYSLOG 1
+#cmakedefine AP_SAFE_PATH "@AP_SAFE_PATH@"
+#cmakedefine AP_SUEXEC_UMASK @AP_SUEXEC_UMASK@
+
 #endif /* AP_CONFIG_AUTO_H */
