@@ -88,5 +88,6 @@
 #cmakedefine HAVE_RAND_EGD 1
 #cmakedefine HAVE_SYSTEMD 1
 #cmakedefine HAVE_SYSTEMD_SD_DAEMON_H 1
+#cmakedefine HAVE_SD_WATCHDOG_ENABLED 1
 
 #endif /* AP_CONFIG_AUTO_H */
