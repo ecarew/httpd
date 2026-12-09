@@ -84,13 +84,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config \
             libapr1-dev libaprutil1-dev libpcre2-dev libssl-dev \
-            zlib1g-dev libsystemd-dev
+            zlib1g-dev libsystemd-dev \
+            libnghttp2-dev libjansson-dev libcurl4-openssl-dev \
+            liblua5.4-dev libbrotli-dev libxml2-dev libldap-dev
           echo "CMAKE_ARGS=" >> "$GITHUB_ENV"
 
       - name: Install prerequisites (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ninja pkgconf apr apr-util pcre2 openssl@3
+          # libcurl and libxml2 come with macOS.  Homebrew's apr-util
+          # has no LDAP, so the LDAP modules are not built on macOS.
+          brew install ninja pkgconf apr apr-util pcre2 openssl@3 \
+            nghttp2 jansson lua brotli
           {
             printf "CMAKE_ARGS=-DOPENSSL_ROOT_DIR=%s" "$(brew --prefix openssl@3)"
             printf " -DAPR_CONFIG=%s/bin/apr-1-config" "$(brew --prefix apr)"
@@ -127,12 +132,23 @@ jobs:
             root="$HOME/aws-lc"
           fi
           # Replaces any -DOPENSSL_ROOT_DIR set above; the last one wins.
-          echo "CMAKE_ARGS=$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root" >> "$GITHUB_ENV"
+          args="$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root"
+          # mod_md would bring libcurl, and with it the system OpenSSL,
+          # into the process next to AWS-LC, whose symbols have the same
+          # names; on Linux they would clash.  As linux.yml's AWS-LC job
+          # (--disable-md), leave mod_md out there.  macOS keeps each
+          # library's symbols apart, so mod_md stays.
+          if [ "$RUNNER_OS" = Linux ]; then
+            args="$args -DCMAKE_DISABLE_FIND_PACKAGE_CURL=ON"
+          fi
+          echo "CMAKE_ARGS=$args" >> "$GITHUB_ENV"
           echo "AWSLC_ROOT=$root" >> "$GITHUB_ENV"
 
+      # Every module whose libraries are installed, as configure's
+      # --enable-mods-shared=all.
       - name: Configure
         run: |
-          cmake -S . -B build-cmake -G Ninja \
+          cmake -S . -B build-cmake -G Ninja -DHTTPD_MODULES=all \
             -DCMAKE_INSTALL_PREFIX="$HOME/httpd" $CMAKE_ARGS
 
       - name: Build
