@@ -96,7 +96,7 @@ jobs:
       - name: Build APR with pool debugging
         if: matrix.pool-debug && steps.cache-apr.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get install -y autoconf libtool-bin
+          sudo apt-get install -y autoconf libtool-bin libsasl2-dev
           for name in apr apr-util; do
             git clone -q --depth 1 --branch 1.7.x \
               https://github.com/apache/$name.git "$RUNNER_TEMP/$name"

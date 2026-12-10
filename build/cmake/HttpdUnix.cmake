@@ -68,6 +68,13 @@ if(NOT HTTPD_SANITIZE STREQUAL "")
   endif()
   set(HTTPD_SANITIZE_FLAGS -fsanitize=${HTTPD_SANITIZE} ${recover}
       -fno-omit-frame-pointer)
+  # GCC checks object sizes against alloc_size attributes, and APR declares
+  # apr_pstrmemdup() and apr_pmemdup() with alloc_size(3) although
+  # apr_pstrmemdup() allocates and writes one byte more for the NUL, so
+  # reading that NUL (util_regex.c, for one) is reported as out of bounds.
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND HTTPD_SANITIZE MATCHES "undefined")
+    list(APPEND HTTPD_SANITIZE_FLAGS -fno-sanitize=object-size)
+  endif()
   add_compile_options(${HTTPD_SANITIZE_FLAGS})
   add_link_options(-fsanitize=${HTTPD_SANITIZE})
   message(STATUS "Sanitizers: ${HTTPD_SANITIZE}")
