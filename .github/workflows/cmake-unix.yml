@@ -4,7 +4,8 @@ name: CMake (Linux, macOS)
 # install, then start httpd and fetch a page over HTTP and HTTPS
 # (test/cmake-unix-smoke.sh); then build a module with the installed apxs
 # and run the perl test framework, apache/httpd-tests
-# (test/cmake-unix-test-framework.sh).  With OpenSSL and with AWS-LC.
+# (test/cmake-unix-test-framework.sh).  On tls/ssl-cxx, with AWS-LC only:
+# its C++ mod_ssl uses bssl::UniquePtr, which OpenSSL does not have.
 # The pytest jobs run the pytest suites, test/modules/* and
 # test/pytest_suite, in place of the perl framework
 # (test/cmake-unix-pytest.sh).
@@ -44,10 +45,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Linux
-            os: ubuntu-latest
-          - name: macOS
-            os: macos-latest
           # AWS-LC as it is usually deployed: on Linux built from a
           # pinned release into its own prefix (shared, with an RPATH);
           # on macOS Homebrew's keg-only formula.  The perl framework
@@ -79,23 +76,30 @@ jobs:
           # autotools build.  APR's pools hide most memory errors from
           # ASan, so the ASan job builds APR with --enable-pool-debug, in
           # which every allocation is a malloc of its own.
-          - name: Linux, UBSan
+          - name: Linux, AWS-LC, UBSan
             os: ubuntu-latest
+            awslc: v5.15.0
+            tests: *awslc-tests
             sanitize: undefined
-          - name: Linux, ASan, pool-debug
+          - name: Linux, AWS-LC, ASan, pool-debug
             os: ubuntu-latest
+            awslc: v5.15.0
+            tests: *awslc-tests
             sanitize: address
             pool-debug: true
           # The data races httpd has on purpose, and those TSan reports
           # only because APR is not built with it, are listed with their
           # reasons in test/tsan-suppressions.txt.
-          - name: Linux, TSan
+          - name: Linux, AWS-LC, TSan
             os: ubuntu-latest
+            awslc: v5.15.0
+            tests: *awslc-tests
             sanitize: thread
           # As linux.yml's "Python pytest test suites".  modules/md skips
           # itself without pebble.
-          - name: Linux, pytest
+          - name: Linux, AWS-LC, pytest
             os: ubuntu-latest
+            awslc: v5.15.0
             pytest: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

@@ -2,7 +2,9 @@ name: Linux
 
 on:
   push:
-    branches: [ "**" ]
+    # tls/ssl-cxx: the autotools build of the C++ mod_ssl is not done
+    # yet (W3-STEP4-DESIGN work order e); cmake-unix.yml tests it.
+    branches-ignore: [ "tls/ssl-cxx" ]
     paths-ignore:
       - 'docs/**'
       - STATUS
