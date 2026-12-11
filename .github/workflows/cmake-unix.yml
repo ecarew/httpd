@@ -5,6 +5,9 @@ name: CMake (Linux, macOS)
 # (test/cmake-unix-smoke.sh); then build a module with the installed apxs
 # and run the perl test framework, apache/httpd-tests
 # (test/cmake-unix-test-framework.sh).  With OpenSSL and with AWS-LC.
+# The pytest jobs run the pytest suites, test/modules/* and
+# test/pytest_suite, in place of the perl framework
+# (test/cmake-unix-pytest.sh).
 
 on:
   push:
@@ -83,6 +86,11 @@ jobs:
             os: ubuntu-latest
             sanitize: address
             pool-debug: true
+          # As linux.yml's "Python pytest test suites".  modules/md skips
+          # itself without pebble.
+          - name: Linux, pytest
+            os: ubuntu-latest
+            pytest: true
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     name: ${{ matrix.name }}
@@ -245,7 +253,19 @@ jobs:
       - name: Smoke test
         run: bash test/cmake-unix-smoke.sh "$HOME/httpd"
 
+      - name: Install pytest prerequisites
+        if: matrix.pytest
+        run: |
+          sudo apt-get install -y nghttp2-client curl pipx
+          pipx install uv
+
+      # The python packages come from test/pyproject.toml and uv.lock.
+      - name: pytest suites
+        if: matrix.pytest
+        run: bash test/cmake-unix-pytest.sh build-cmake
+
       - name: Check out the perl test framework
+        if: ${{ !matrix.pytest }}
         uses: actions/checkout@v4
         with:
           repository: apache/httpd-tests
@@ -255,15 +275,18 @@ jobs:
       # The CPAN modules the framework needs, as in linux.yml, built
       # against the system perl into ~/perl5 and cached per perl version.
       - name: Perl version
+        if: ${{ !matrix.pytest }}
         run: echo "PERLID=$(perl -e 'print $^V')" >> "$GITHUB_ENV"
 
       - name: Cache CPAN modules
+        if: ${{ !matrix.pytest }}
         uses: actions/cache@v4
         with:
           path: ~/perl5
           key: cmake-cpan-1-${{ runner.os }}-${{ runner.arch }}-${{ env.PERLID }}
 
       - name: Install CPAN modules
+        if: ${{ !matrix.pytest }}
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
             brew install cpanminus
@@ -282,6 +305,7 @@ jobs:
       # which do not arrive on GitHub's macOS runners (none seen); it
       # passes on Linux runners and on a Mac.
       - name: apxs and perl test framework
+        if: ${{ !matrix.pytest }}
         env:
           HTTPD_TEST_SKIP: ${{ runner.os == 'macOS' && 't/modules/heartbeat.t' || '' }}
         run: |

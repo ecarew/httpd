@@ -672,6 +672,7 @@ install(CODE "
 
 include(${CMAKE_CURRENT_LIST_DIR}/HttpdApxs.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/HttpdSupport.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/HttpdTests.cmake)
 
 list(LENGTH HTTPD_BUILT_MODULES nmods)
 message(STATUS "")
