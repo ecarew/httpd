@@ -215,9 +215,13 @@ macOS keeps each library's symbols apart, so the macOS job, using
 Homebrew's `aws-lc`, keeps them. In both, the perl framework runs the
 same tests as the autotools AWS-LC job, leaving out the ones that need
 renegotiation (section 1), and passes (the table above; on macOS by
-hand, Homebrew `aws-lc` 5.16.0). The compiler warnings listed in
-section 1 (seven, in mod_ssl and `ab`) remain on this branch until
-`tls/aws-lc`'s `4e33e70536`, which removes them, is merged in.
+hand, Homebrew `aws-lc` 5.16.0). With `tls/aws-lc`'s `4e33e70536` merged in, there are no compiler
+warnings, and this branch adds an option to keep it that way:
+`HTTPD_WERROR=ON` (`7bd00ebce3`) adds `-Werror` for the server, modules
+and support programs, but not for the configure checks or for modules
+built later with apxs. Both AWS-LC jobs turn it on. Maintainer mode
+can't be used for this, because its `-std=c89` does not compile
+AWS-LC's headers.
 
 ## 3. What the sanitizers found (branches `fix/ubsan` and `fix/tsan`)
 
