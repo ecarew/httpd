@@ -26,11 +26,22 @@ and LibreSSL builds compile as before:
 | `e51c32df4c` "SSLOpenSSLConfCmd Groups/Curves with AWS-LC" | AWS-LC has no `SSL_CONF` API, so mod_ssl drops `SSLOpenSSLConfCmd` and a config that sets the key-exchange groups fails to load. This offers the directive with AWS-LC for the `Groups` and `Curves` commands only, applied with `SSL_CTX_set1_groups_list()`; any other command is a config error |
 | `94ae9902f3` (source part) | `support/ab.c` includes `openssl/applink.c` under MSVC; AWS-LC and BoringSSL do not ship it. Skipped for them, as it already is for LibreSSL |
 
-**Known limits with AWS-LC.** AWS-LC has no server-side TLS renegotiation
-and no TLS 1.3 post-handshake authentication. Per-directory
-`SSLVerifyClient` and `SSLCipherSuite` therefore cannot work; with these
-patches they fail closed (access is refused, never granted). The perl
-framework tests that need them are left out of the AWS-LC CI job:
+**What AWS-LC leaves out by design.** AWS-LC supports TLS 1.0 to 1.3,
+but, like BoringSSL, it does not renegotiate as a server in any version,
+and its TLS 1.3 post-handshake authentication functions are no-op stubs
+(`SSL_verify_client_post_handshake` always returns 0). httpd needs one or
+the other for per-directory `SSLVerifyClient` (a client certificate asked
+for only under some paths) and per-directory `SSLCipherSuite`, so with
+AWS-LC those settings cannot take effect; with these patches they fail
+closed (access is refused, never granted). In practice this affects few
+sites: TLS 1.3 removed renegotiation, Chrome does not implement
+post-handshake authentication and Firefox has it off by default, and
+HTTP/2 forbids renegotiation (RFC 7540, section 9.2.1), so these
+configurations already fail for most clients with OpenSSL too. Asking
+for the client certificate in the initial handshake, on a host of its
+own, works with AWS-LC. The perl framework tests that need
+renegotiation or post-handshake authentication are left out of the
+AWS-LC CI job:
 `t/ssl/pha.t`, and the renegotiation cases in `t/ssl/require.t`,
 `env.t`, `proxy.t`, `basicauth.t`, `fakeauth.t`, `extlookup.t`,
 `pr12355.t`, `pr43738.t`, `t/security/CVE-2009-3555.t` and
@@ -109,11 +120,13 @@ unchanged.
   built, and the scripts `apachectl`, `envvars` and `dbmmanage`. As with
   `make install`, `httpd.conf` and `extra/*.conf` go to `conf/original/`,
   and to `conf/` only where a file is missing.
-- **Sanitizers:** `HTTPD_SANITIZE=address|undefined|...` builds the
-  server, modules and support programs with `-fsanitize=`, and puts the
-  same flags in the installed `config_vars.mk`, so that modules built
+- **Sanitizers:** `HTTPD_SANITIZE=address|undefined|thread|...` builds
+  the server, modules and support programs with `-fsanitize=`, and puts
+  the same flags in the installed `config_vars.mk`, so that modules built
   later with apxs (the test frameworks' C modules among them) are
-  sanitized too. A finding is fatal unless `HTTPD_SANITIZE_RECOVER=ON`.
+  sanitized too. An ASan or UBSan finding is fatal unless
+  `HTTPD_SANITIZE_RECOVER=ON`; TSan has no such compile option (GCC
+  refuses it), and whether it stops is set at run time in `TSAN_OPTIONS`.
   Section 3 lists what this found.
 - **apxs** (`build/cmake/HttpdApxs.cmake`): install puts in place what
   `make install` does for building modules outside the tree. `bin/apxs`
@@ -142,7 +155,7 @@ unchanged.
 
   | Build | Files | Tests |
   |---|---|---|
-  | Linux CI (Ubuntu), OpenSSL 3; also under UBSan and under ASan | 146 | 7520 |
+  | Linux CI (Ubuntu), OpenSSL 3; also under UBSan, ASan and TSan | 146 | 7520 |
   | macOS (by hand, Apple silicon), OpenSSL 3, `heartbeat.t` skipped | 145 | 7496 |
   | Linux CI, AWS-LC v5.15.0, the AWS-LC test list | 130 | 7063 |
   | macOS (by hand), Homebrew AWS-LC, the AWS-LC test list | 129 | 7043 |
@@ -163,6 +176,18 @@ unchanged.
   - Two Linux jobs repeat this under UBSan and under ASan, the ASan job
     against APR and APR-util 1.7 built with `--enable-pool-debug`, so
     that each pool allocation is a malloc ASan can see. Both pass.
+  - A Linux job repeats it under ThreadSanitizer. TSan carries on after
+    a report; the job fails if any report remains that
+    `test/tsan-suppressions.txt` does not name. That file lists the races
+    2.4.x has by design (the time caches in `util_time.c` and
+    mod_log_config, `queues_next_expiry`, the scoreboard), the event
+    MPM's read of `mpm_state` (a field in a struct every Unix MPM
+    shares), and the recycled-pool list, whose `apr_atomic_casptr()` TSan
+    cannot see unless APR is built with it; each with its reason. Thread
+    leaks at exit are not reported. The job sets `vm.mmap_rnd_bits=28`,
+    since TSan's memory layout does not fit the address randomisation of
+    the runners' kernels. The races that were bugs are fixed on
+    `fix/tsan` (section 3). With them, the job passes with no reports.
   - A Linux job runs the pytest suites in place of the perl framework,
     as linux.yml's "Python pytest test suites" job does. In its first
     runs (2026-12-11), it passed on `cmake/aws-lc` (3380 passed, 677
@@ -175,7 +200,7 @@ unchanged.
   GitHub's macOS arm64 runners have been short of capacity, so the macOS
   jobs were often cancelled before starting; the results above for macOS
   are from runs by hand of the same steps.
-- **Not done yet:** BSD; a ThreadSanitizer job.
+- **Not done yet:** BSD.
 
 **With AWS-LC (branch `cmake/aws-lc`,** which is `tls/aws-lc` with
 `cmake/unix` merged). CI adds a Linux job that builds AWS-LC v5.15.0
@@ -194,9 +219,9 @@ hand, Homebrew `aws-lc` 5.16.0). The compiler warnings are the ones
 listed in section 1, plus the same `BIO_set_callback` deprecation in
 `ab`.
 
-## 3. What the sanitizers found (branch `fix/ubsan`)
+## 3. What the sanitizers found (branches `fix/ubsan` and `fix/tsan`)
 
-Under UBSan, the perl test framework against the CMake build stopped on
+**UBSan.** Under UBSan, the perl test framework against the CMake build stopped on
 three cases of undefined behaviour in 2.4.x. Trunk has fixed all three,
 but two of its fixes were not backported and the third changed the API.
 `fix/ubsan` has a 2.4.x fix for each, and `cmake/unix` includes it:
@@ -207,7 +232,23 @@ but two of its fixes were not backported and the third changed the API.
 | `25285d1ab3` | `mod_access_compat.c:112` and `:135`, `mod_authz_core.c:517`: `AP_METHOD_BIT << 63` shifts into the sign bit of `apr_int64_t`, so UBSan stops httpd at startup on any config with `<Limit>` or `Order`. Trunk introduced the unsigned `ap_method_mask_t` (an API and ABI change); for 2.4.x only `AP_METHOD_BIT` becomes unsigned, so the masks and existing modules are unchanged. |
 | `2621b3a9e9` | `mod_proxy_http.c:928`: a backend header with an empty value forms `&value[-1]`. The trailing-whitespace strip is skipped for an empty value; trunk replaced the loop with `ap_cstr_stripws()`, which is not in 2.4.x. |
 
-ASan, with APR's pool debugging, found nothing.
+**ASan,** with APR's pool debugging, found nothing.
+
+**TSan.** Under ThreadSanitizer the perl framework passes, but TSan
+reported data races, and on Linux one misuse of a mutex. Most are
+designs the code describes (listed in section 2). The rest, none fixed
+in trunk, are fixed on `fix/tsan`, which `cmake/unix` includes:
+
+| Commit | Finding and fix |
+|---|---|
+| `71bbfac946` | **mod_dav_fs, a bug:** `dav_fs_close_lockdb()` calls `apr_pool_cleanup_run()`, which runs the cleanup that releases the lock database's global mutex even when no cleanup was registered. The database is opened lazily, so a request that closes a lock database it never opened (a PUT, in the test framework) unlocks a mutex it does not hold. For a pthread mutex that is undefined behaviour; for a SysV semaphore it raises the count, so two processes can hold the lock at once. Present since the `DAVLockDBType` backport (`61955567cb`, 2026-12-04), and in trunk. The fix runs the cleanup only when the database was opened, and the cleanup clears `opened`, so the database can be opened again. |
+| `87de62df6e` | `event.c`: `dying`, `listener_may_exit` and `start_thread_may_exit` are `volatile int`s that one thread sets and others poll. They become `apr_uint32_t` accessed with `apr_atomic_read32/set32`, as `workers_may_exit` already is. |
+| `dc267973ed` | `mpm_fdqueue.c`: `queue_info->terminated` is set under `idlers_mutex` but read after it is released, or without it. It becomes an APR atomic; the struct is private to the file. |
+| `17433597cb`, `2f0cf4baaa` | `mpm_fdqueue.c`: `queue->terminated` was read after unlocking in `ap_queue_pop_something()`, and before locking in `queue_interrupt()`. Both now read it with the mutex held; the struct in `mpm_fdqueue.h` is unchanged. |
+| `58f05cf418` | `h2_workers.c`, `workers_pool_cleanup()`: the debug message at child exit read the worker counts before taking `workers->lock`; it is now logged under the lock. |
+
+The atomics use APR's rather than C11's, because the maintainer-mode
+build compiles 2.4.x as C89.
 
 ## 4. Observations from CI and testing
 
@@ -250,7 +291,11 @@ accounted for.
 3. Are the three UBSan fixes for 2.4.x (section 3) wanted as backport
    proposals, and is the `AP_METHOD_BIT` change acceptable for 2.4.x in
    place of `ap_method_mask_t`?
-4. Which form do you prefer for proposals: GitHub pull requests against
+4. The mod_dav_fs lock database fix (section 3) applies to trunk too.
+   Should it go to trunk first, and are the TSan race fixes for the
+   event MPM, the fd queue and mod_http2 wanted? (mod_http2's would go
+   to its own repository first.)
+5. Which form do you prefer for proposals: GitHub pull requests against
    apache/httpd, patches on dev@, or Bugzilla?
-5. Would AWS-LC jobs in the project's own CI be welcome, given the tests
+6. Would AWS-LC jobs in the project's own CI be welcome, given the tests
    it has to leave out?
