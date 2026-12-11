@@ -457,11 +457,13 @@ apr_status_t ap_queue_pop_something(fd_queue_t *queue,
         }
         /* If we wake up and it's still empty, then we were interrupted */
         if (ap_queue_empty(queue)) {
+            /* Read terminated while the mutex is still held. */
+            int terminated = queue->terminated;
             rv = apr_thread_mutex_unlock(queue->one_big_mutex);
             if (rv != APR_SUCCESS) {
                 return rv;
             }
-            if (queue->terminated) {
+            if (terminated) {
                 return APR_EOF; /* no more elements ever again */
             }
             else {
