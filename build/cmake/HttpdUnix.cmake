@@ -134,11 +134,16 @@ foreach(flag ${APR_INCLUDES} ${APU_INCLUDES})
   list(APPEND APR_INCLUDE_DIRS "${dir}")
 endforeach()
 list(REMOVE_DUPLICATES APR_INCLUDE_DIRS)
-# -R (Solaris-style rpath) is not understood by every linker.
+# -R (Solaris-style rpath) is not understood by every linker.  An APR
+# outside the linker's default directories also gets an rpath for each -L,
+# so that httpd loads that APR at run time and not the system's.
 set(APR_LINK "")
 foreach(flag ${APU_LIBS} ${APR_LIBS})
   if(flag MATCHES "^-R(.*)")
     list(APPEND APR_LINK "-Wl,-rpath,${CMAKE_MATCH_1}")
+  elseif(flag MATCHES "^-L(.+)"
+         AND NOT CMAKE_MATCH_1 IN_LIST CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
+    list(APPEND APR_LINK "${flag}" "-Wl,-rpath,${CMAKE_MATCH_1}")
   else()
     list(APPEND APR_LINK "${flag}")
   endif()
