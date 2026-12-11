@@ -173,9 +173,9 @@ static int max_workers = 0;                 /* MaxRequestWorkers */
 static int server_limit = 0;                /* ServerLimit */
 static int thread_limit = 0;                /* ThreadLimit */
 static int had_healthy_child = 0;
-static volatile int dying = 0;
-static volatile int start_thread_may_exit = 0;
-static volatile int listener_may_exit = 0;
+static /*atomic*/ apr_uint32_t dying = 0;
+static /*atomic*/ apr_uint32_t start_thread_may_exit = 0;
+static /*atomic*/ apr_uint32_t listener_may_exit = 0;
 static /*atomic*/ apr_uint32_t workers_may_exit = AP_WORKERS_RUNNING;
 static int listener_is_wakeable = 0;        /* Pollset supports APR_POLLSET_WAKEABLE */
 static int num_listensocks = 0;
@@ -510,7 +510,7 @@ static void disable_listensocks(void)
 static void enable_listensocks(void)
 {
     int i;
-    if (listener_may_exit
+    if (apr_atomic_read32(&listener_may_exit)
             || apr_atomic_cas32(&listensocks_disabled, 0, 1) != 1) {
         return;
     }
@@ -559,7 +559,7 @@ static APR_INLINE int connections_above_limit(int *busy)
 
 static APR_INLINE int should_enable_listensocks(void)
 {
-    return !dying && listeners_disabled() && !connections_above_limit(NULL);
+    return !apr_atomic_read32(&dying) && listeners_disabled() && !connections_above_limit(NULL);
 }
 
 static void close_socket_nonblocking_(apr_socket_t *csd,
@@ -621,9 +621,9 @@ static int unpublish_worker_socket(event_conn_state_t *cs)
 static void shutdown_listener(void)
 {
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, ap_server_conf,
-                 "shutting down listener%s", listener_may_exit ? " again" : "");
+                 "shutting down listener%s", apr_atomic_read32(&listener_may_exit) ? " again" : "");
 
-    listener_may_exit = 1;
+    apr_atomic_set32(&listener_may_exit, 1);
     disable_listensocks();
 
     /* Unblock the listener if it's poll()ing */
@@ -897,11 +897,11 @@ static apr_status_t decrement_connection_count(void *cs_)
      */
     is_last_connection = !apr_atomic_dec32(&connection_count);
     if (listener_is_wakeable
-            && ((is_last_connection && listener_may_exit)
+            && ((is_last_connection && apr_atomic_read32(&listener_may_exit))
                 || should_enable_listensocks())) {
         apr_pollset_wakeup(event_pollset);
     }
-    if (dying) {
+    if (apr_atomic_read32(&dying)) {
         /* Help worker_thread_should_exit_early() */
         ap_queue_interrupt_one(worker_queue);
     }
@@ -1342,7 +1342,7 @@ static void process_socket(apr_thread_t *thd, apr_pool_t * p, apr_socket_t * soc
         if (c->data_in_input_filters) {
             goto process_connection;
         }
-        if (listener_may_exit) {
+        if (apr_atomic_read32(&listener_may_exit)) {
             cs->pub.state = CONN_STATE_LINGER;
             goto lingering_close;
         }
@@ -1436,7 +1436,7 @@ static int close_listeners(int *closed)
         ap_close_listeners_ex(my_bucket->listeners);
         *closed = 1; /* once */
 
-        dying = 1;
+        apr_atomic_set32(&dying, 1);
         ap_scoreboard_image->parent[ap_child_slot].quiescing = 1;
         for (i = 0; i < threads_per_child; ++i) {
             ap_update_child_status_from_indexes(ap_child_slot, i,
@@ -1906,7 +1906,7 @@ static void * APR_THREAD_FUNC listener_thread(apr_thread_t * thd, void *dummy)
         if (conns_this_child <= 0)
             check_infinite_requests();
 
-        if (listener_may_exit) {
+        if (apr_atomic_read32(&listener_may_exit)) {
             int first_close = close_listeners(&closed);
 
             if (terminate_mode == ST_UNGRACEFUL
@@ -2020,10 +2020,10 @@ static void * APR_THREAD_FUNC listener_thread(apr_thread_t * thd, void *dummy)
         if (APLOGtrace7(ap_server_conf)) {
             now = apr_time_now();
             ap_log_error(APLOG_MARK, APLOG_TRACE7, rc, ap_server_conf,
-                         "polled with num=%u exit=%d/%d conns=%d"
+                         "polled with num=%u exit=%u/%u conns=%d"
                          " queues_timeout=%" APR_TIME_T_FMT
                          " timers_timeout=%" APR_TIME_T_FMT,
-                         num, listener_may_exit, dying,
+                         num, apr_atomic_read32(&listener_may_exit), apr_atomic_read32(&dying),
                          apr_atomic_read32(&connection_count),
                          queues_next_expiry - now, timers_next_expiry - now);
         }
@@ -2129,7 +2129,7 @@ static void * APR_THREAD_FUNC listener_thread(apr_thread_t * thd, void *dummy)
                                  "Idle workers: %u",
                                  ap_queue_info_num_idlers(worker_queue_info));
                 }
-                else if (!listener_may_exit) {
+                else if (!apr_atomic_read32(&listener_may_exit)) {
                     void *csd = NULL;
                     ap_listen_rec *lr = (ap_listen_rec *) pt->baton;
                     apr_pool_t *ptrans;         /* Pool for per-transaction stuff */
@@ -2209,7 +2209,7 @@ do_maintenance:
             queues_next_expiry = 0;
 
             /* Step 1: keepalive queue timeouts are closed */
-            if (workers_were_busy || dying) {
+            if (workers_were_busy || apr_atomic_read32(&dying)) {
                 process_keepalive_queue(0); /* kill'em all \m/ */
             }
             else {
@@ -2223,7 +2223,7 @@ do_maintenance:
             process_timeout_queue(write_completion_q, now, defer_lingering_close);
 
             /* Step 4: normal lingering close queue timeouts are closed */
-            if (dying && linger_q->timeout > short_linger_q->timeout) {
+            if (apr_atomic_read32(&dying) && linger_q->timeout > short_linger_q->timeout) {
                 /* Dying, force short timeout for normal lingering close */
                 linger_q->timeout = short_linger_q->timeout;
             }
@@ -2245,7 +2245,7 @@ do_maintenance:
             ps->suspended = apr_atomic_read32(&suspended_count);
             ps->connections = apr_atomic_read32(&connection_count);
         }
-        else if ((workers_were_busy || dying)
+        else if ((workers_were_busy || apr_atomic_read32(&dying))
                  && apr_atomic_read32(keepalive_q->total)) {
             apr_thread_mutex_lock(timeout_mutex);
             process_keepalive_queue(0); /* kill'em all \m/ */
@@ -2356,13 +2356,13 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
         }
 
         ap_update_child_status_from_indexes(process_slot, thread_slot,
-                                            dying ? SERVER_GRACEFUL
+                                            apr_atomic_read32(&dying) ? SERVER_GRACEFUL
                                                   : SERVER_READY, NULL);
       worker_pop:
         if (apr_atomic_read32(&workers_may_exit)) {
             break;
         }
-        if (dying && worker_thread_should_exit_early()) {
+        if (apr_atomic_read32(&dying) && worker_thread_should_exit_early()) {
             break;
         }
 
@@ -2444,7 +2444,7 @@ static void *APR_THREAD_FUNC worker_thread(apr_thread_t * thd, void *dummy)
     }
 
     ap_update_child_status_from_indexes(process_slot, thread_slot,
-                                        dying ? SERVER_DEAD
+                                        apr_atomic_read32(&dying) ? SERVER_DEAD
                                               : SERVER_GRACEFUL, NULL);
 
     apr_thread_exit(thd, APR_SUCCESS);
@@ -2714,7 +2714,7 @@ static void *APR_THREAD_FUNC start_threads(apr_thread_t * thd, void *dummy)
         }
 
 
-        if (start_thread_may_exit || threads_created == threads_per_child) {
+        if (apr_atomic_read32(&start_thread_may_exit) || threads_created == threads_per_child) {
             break;
         }
         /* wait for previous generation to clean up an entry */
@@ -2763,9 +2763,9 @@ static void join_workers(thread_starter *ts)
          */
 
         iter = 0;
-        while (!dying) {
+        while (!apr_atomic_read32(&dying)) {
             apr_sleep(apr_time_from_msec(500));
-            if (dying || ++iter > 10) {
+            if (apr_atomic_read32(&dying) || ++iter > 10) {
                 break;
             }
             /* listener has not stopped accepting yet */
@@ -2813,7 +2813,7 @@ static void join_start_thread(apr_thread_t * start_thread_id)
 {
     apr_status_t rv, thread_rv;
 
-    start_thread_may_exit = 1;  /* tell it to give up in case it is still
+    apr_atomic_set32(&start_thread_may_exit, 1);  /* tell it to give up in case it is still
                                  * trying to take over slots from a
                                  * previous generation
                                  */

@@ -376,10 +376,10 @@ static apr_status_t workers_pool_cleanup(void *data)
     apr_status_t rv;
     int n = 0, wait_sec = 5;
 
+    apr_thread_mutex_lock(workers->lock);
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, workers->s,
                  "h2_workers: cleanup %d workers (%d idle)",
                  workers->active_slots, workers->idle_slots);
-    apr_thread_mutex_lock(workers->lock);
     workers->shutdown = 1;
     workers->aborted = 1;
     wake_all_idles(workers);
