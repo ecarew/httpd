@@ -17,14 +17,15 @@ described below, with what has been tested and what has not.
 
 ## 1. AWS-LC support in mod_ssl (branch `tls/aws-lc`)
 
-Three source changes, small and guarded by `OPENSSL_IS_AWSLC`, so OpenSSL
-and LibreSSL builds compile as before:
+Four source changes, small and guarded by `OPENSSL_IS_AWSLC` or feature
+macros, so OpenSSL and LibreSSL builds compile as before:
 
 | Commit | Change |
 |---|---|
 | `618efbf402` "Support AWS-LC" | Written by Justin W Smith (Amazon), carried as is; not found among apache/httpd's pull requests. Three fixes: the private-key error check in `ssl_engine_init.c` uses the OpenSSL 3 form (AWS-LC has no function codes); the OpenSSL 1.1.1 workaround that turns on client certificates for proxy connections is skipped; and `ssl_callback_ServerNameIndication` takes `void *` as its last argument. AWS-LC declares the registration function with a typed callback where OpenSSL uses a casting macro, so the `modssl_ctx_t *` form does not compile against AWS-LC |
 | `e51c32df4c` "SSLOpenSSLConfCmd Groups/Curves with AWS-LC" | AWS-LC has no `SSL_CONF` API, so mod_ssl drops `SSLOpenSSLConfCmd` and a config that sets the key-exchange groups fails to load. This offers the directive with AWS-LC for the `Groups` and `Curves` commands only, applied with `SSL_CTX_set1_groups_list()`; any other command is a config error |
 | `94ae9902f3` (source part) | `support/ab.c` includes `openssl/applink.c` under MSVC; AWS-LC and BoringSSL do not ship it. Skipped for them, as it already is for LibreSSL |
+| `4e33e70536` "mod_ssl, ab: build without warnings against AWS-LC" | AWS-LC reports `OPENSSL_VERSION_NUMBER` 0x1010107f (1.1.1), so the version checks chose 1.1.1 paths and left seven warnings. The extended BIO callback (`BIO_set_callback_ex`, which AWS-LC has with the OpenSSL 3 meaning of its arguments) is chosen by a feature macro in mod_ssl and `ab`; `cert_time_invalid()` uses `X509_get0_notBefore`/`notAfter`; the stubs `SSL_CTX_set_dh_auto` and `SSL_verify_client_post_handshake` are no longer called (the post-handshake check fails through the same path as before: 403, connection closed). **One behaviour change:** `RAND_egd` is a stub in AWS-LC, so `SSLRandomSeed ... egd:` is now a config error, as with OpenSSL 1.1 and later; before, it was accepted and seeded nothing. Also fixes `ab -v 4` with the extended callback, which printed and dumped the return value (1) as the byte count; that was already wrong with OpenSSL 3 |
 
 **What AWS-LC leaves out by design.** AWS-LC supports TLS 1.0 to 1.3,
 but, like BoringSSL, it does not renegotiate as a server in any version,
@@ -47,12 +48,11 @@ AWS-LC CI job:
 `pr12355.t`, `pr43738.t`, `t/security/CVE-2009-3555.t` and
 `CVE-2019-0215.t`.
 
-**Remaining warnings with AWS-LC** (no errors): `const X509 *` passed to
-non-const parameters in `ssl_engine_io.c`, and deprecation warnings for
-`BIO_set_callback`, `SSL_verify_client_post_handshake`,
-`SSL_CTX_set_dh_auto` and `RAND_egd`. Because of them, the AWS-LC CI jobs
-build without `--enable-maintainer-mode`, whose `-std=c89 -Werror` AWS-LC's
-headers do not build under in any case (they use `//` comments).
+**Warnings with AWS-LC:** none since `4e33e70536` (checked on macOS with
+Homebrew `aws-lc` 5.16.0 and OpenSSL 3.5.10; the perl framework passes
+with both). The AWS-LC CI jobs still build without
+`--enable-maintainer-mode`, because its `-std=c89` does not compile
+AWS-LC's headers (they use `//` comments).
 
 **CI on the fork** (GitHub Actions, added to the existing workflows):
 
@@ -215,9 +215,9 @@ macOS keeps each library's symbols apart, so the macOS job, using
 Homebrew's `aws-lc`, keeps them. In both, the perl framework runs the
 same tests as the autotools AWS-LC job, leaving out the ones that need
 renegotiation (section 1), and passes (the table above; on macOS by
-hand, Homebrew `aws-lc` 5.16.0). The compiler warnings are the ones
-listed in section 1, plus the same `BIO_set_callback` deprecation in
-`ab`.
+hand, Homebrew `aws-lc` 5.16.0). The compiler warnings listed in
+section 1 (seven, in mod_ssl and `ab`) remain on this branch until
+`tls/aws-lc`'s `4e33e70536`, which removes them, is merged in.
 
 ## 3. What the sanitizers found (branches `fix/ubsan` and `fix/tsan`)
 
