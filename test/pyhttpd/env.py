@@ -260,7 +260,7 @@ class HttpdTestSetup:
             fd.write(f"LoadModule aptest_module   \"{module_dir}/mod_aptest.so\"\n")
 
     def _build_clients(self):
-        if self.env.test_modules_dir:
+        if self.env.test_modules_dir or self.env.prebuilt_clients:
             return
         clients_dir = os.path.join(
             os.path.dirname(os.path.dirname(inspect.getfile(HttpdTestSetup))),
@@ -464,7 +464,12 @@ class HttpdTestEnv:
         if not self._test_dir:
             self._test_dir = os.getcwd() + "/pyhttpd" if "pyhttpd" not in os.getcwd() else os.getcwd()
 
-        self._clients_dir = os.path.join(os.path.dirname(self._test_dir), 'clients')
+        # A build that makes the test clients itself (the CMake build) names
+        # where they are; otherwise they are made in test/clients.
+        self._prebuilt_clients = self.config.get('test', 'clients_dir',
+                                                 fallback=None)
+        self._clients_dir = self._prebuilt_clients or os.path.join(
+            os.path.dirname(self._test_dir), 'clients')
         self._gen_dir = self.config.get('test', 'gen_dir')
 
         self._server_dir = os.path.join(self._gen_dir, 'apache')
@@ -761,6 +766,10 @@ class HttpdTestEnv:
     @property
     def clients_dir(self) -> str:
         return self._clients_dir
+
+    @property
+    def prebuilt_clients(self) -> bool:
+        return self._prebuilt_clients is not None
 
     @property
     def server_dir(self) -> str:
