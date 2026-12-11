@@ -86,6 +86,12 @@ jobs:
             os: ubuntu-latest
             sanitize: address
             pool-debug: true
+          # The data races httpd has on purpose, and those TSan reports
+          # only because APR is not built with it, are listed with their
+          # reasons in test/tsan-suppressions.txt.
+          - name: Linux, TSan
+            os: ubuntu-latest
+            sanitize: thread
           # As linux.yml's "Python pytest test suites".  modules/md skips
           # itself without pebble.
           - name: Linux, pytest
@@ -153,9 +159,11 @@ jobs:
 
       # Each sanitized process writes its reports to a file of its own
       # under ~/sanitizer; the last step fails the job if there are any.
-      # A finding stops the process (-fno-sanitize-recover), so the test
-      # that met it fails too.  Leak checking is off: the server leaves
-      # its pools to process exit.
+      # With ASan and UBSan a finding stops the process
+      # (-fno-sanitize-recover), so the test that met it fails too.  Leak
+      # checking is off: the server leaves its pools to process exit.
+      # TSan carries on after a report, with the known races suppressed
+      # and thread leaks at exit not reported; any report fails the job.
       - name: Sanitizer options
         if: matrix.sanitize
         run: |
@@ -164,7 +172,14 @@ jobs:
             echo "CMAKE_ARGS=$CMAKE_ARGS -DHTTPD_SANITIZE=${{ matrix.sanitize }}"
             echo "ASAN_OPTIONS=log_path=$HOME/sanitizer/asan:detect_leaks=0"
             echo "UBSAN_OPTIONS=log_path=$HOME/sanitizer/ubsan:print_stacktrace=1"
+            echo "TSAN_OPTIONS=log_path=$HOME/sanitizer/tsan:suppressions=$GITHUB_WORKSPACE/test/tsan-suppressions.txt:report_thread_leaks=0"
           } >> "$GITHUB_ENV"
+
+      # TSan's memory layout does not fit the address randomisation of
+      # the runners' recent kernels ("unexpected memory mapping").
+      - name: Address randomisation for TSan
+        if: matrix.sanitize == 'thread'
+        run: sudo sysctl vm.mmap_rnd_bits=28
 
       - name: Install prerequisites (macOS)
         if: runner.os == 'macOS'
