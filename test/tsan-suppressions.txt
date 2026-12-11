@@ -1,0 +1,55 @@
+# ThreadSanitizer suppressions for httpd built with HTTPD_SANITIZE=thread
+# (build/cmake/HttpdUnix.cmake), used by the TSan CI job through
+# TSAN_OPTIONS=suppressions=test/tsan-suppressions.txt.
+#
+# Each entry is a data race that httpd 2.4.x has on purpose, or one that
+# TSan reports only because APR was not built with TSan.  None changes what
+# the server does.  A report that is not suppressed here is new, and fails
+# the CI job.  Thread leaks at process exit are turned off in TSAN_OPTIONS
+# (report_thread_leaks=0), not here.
+
+# --- Lock-free designs, with the race described in the code ------------
+
+# server/util_time.c, cached_explode(): "There is an intentional race
+# condition in this design"; a reader copies a cache element and checks
+# its two timestamps to detect a concurrent update.
+race:cached_explode
+
+# server/mpm/event/event.c: the listener reads queues_next_expiry without
+# the timeout mutex; workers only ever lower it, and the listener looks
+# again with the mutex held ("This works both with and without
+# wake-ability").
+race:^queues_next_expiry$
+
+# The scoreboard is shared memory, written by each worker for itself and
+# read without locks by other threads and processes (mod_status,
+# mod_heartbeat, the MPMs); its fields are informative.
+race:update_child_status_internal
+race:hb_monitor
+
+# --- Event MPM state flags ---------------------------------------------
+
+# Plain int flags that one thread sets and others poll, to start and stop
+# the listener and workers.
+race:^listener_may_exit$
+race:^start_thread_may_exit$
+race:^dying$
+race:event_query
+# server/mpm_fdqueue.c: queue_info->terminated is set with idlers_mutex
+# held, and read by ap_queue_info_wait_for_idler() after it unlocks.
+race:ap_queue_info_term
+
+# --- APR atomics -------------------------------------------------------
+
+# server/mpm_fdqueue.c keeps recycled pools in a lock-free list updated
+# with apr_atomic_casptr(); that is in libapr, which TSan does not see
+# unless APR itself is built with it.
+race:ap_queue_info_push_pool
+race:ap_queue_info_pop_pool
+race:ap_queue_info_free_idle_pools
+
+# --- mod_http2 ---------------------------------------------------------
+
+# modules/http2/h2_workers.c, workers_pool_cleanup(): the debug message at
+# child exit reads the worker counts before taking workers->lock.
+race:workers_pool_cleanup

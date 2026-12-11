@@ -60,11 +60,18 @@ option(HTTPD_SANITIZE_RECOVER
 # (-fno-sanitize-recover) unless HTTPD_SANITIZE_RECOVER is on, so that a
 # test run fails on it.  APR's pools hide most memory errors from
 # AddressSanitizer unless APR itself is built with --enable-pool-debug.
+# ThreadSanitizer has no such compile option (GCC refuses it): whether a
+# process stops at a report is TSAN_OPTIONS=halt_on_error at run time.
 if(NOT HTTPD_SANITIZE STREQUAL "")
-  if(HTTPD_SANITIZE_RECOVER)
-    set(recover -fsanitize-recover=${HTTPD_SANITIZE})
+  string(REPLACE "," ";" sanitizers "${HTTPD_SANITIZE}")
+  list(REMOVE_ITEM sanitizers thread)
+  list(JOIN sanitizers "," sanitizers)
+  set(recover "")
+  if(sanitizers STREQUAL "")
+  elseif(HTTPD_SANITIZE_RECOVER)
+    set(recover -fsanitize-recover=${sanitizers})
   else()
-    set(recover -fno-sanitize-recover=${HTTPD_SANITIZE})
+    set(recover -fno-sanitize-recover=${sanitizers})
   endif()
   set(HTTPD_SANITIZE_FLAGS -fsanitize=${HTTPD_SANITIZE} ${recover}
       -fno-omit-frame-pointer)
