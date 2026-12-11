@@ -179,6 +179,14 @@
 #include <openssl/core_names.h>
 #endif
 
+/* The extended BIO callback, which AWS-LC has too although it reports an
+ * OpenSSL 1.1.1 version number. */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L || defined(OPENSSL_IS_AWSLC)
+#define AB_BIO_CALLBACK_EX 1
+#else
+#define AB_BIO_CALLBACK_EX 0
+#endif
+
 #define USE_SSL
 
 #define SK_NUM(x) sk_X509_num(x)
@@ -562,7 +570,7 @@ static void set_conn_state(struct connection *c, connect_state_e new_state)
  *
  */
 #ifdef USE_SSL
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if AB_BIO_CALLBACK_EX
 static long ssl_print_cb(BIO *bio, int cmd, const char *argp,
                          size_t len, int argi, long argl, int ret,
                          size_t *processed)
@@ -572,24 +580,33 @@ static long ssl_print_cb(BIO *bio, int cmd, const char *argp,
 #endif
 {
     BIO *out;
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    (void)len;
-    (void)processed;
+    long requested, done;
+#if AB_BIO_CALLBACK_EX
+    /* As for BIO_read_ex() and BIO_write_ex(), ret is 1 on success and
+     * the byte count is in *processed; len is the requested length. */
+    (void)argi;
+    requested = (long)len;
+    done = (ret > 0 && processed != NULL) ? (long)*processed : (long)ret;
+#else
+    requested = argi;
+    done = ret;
 #endif
 
     out=(BIO *)BIO_get_callback_arg(bio);
     if (out == NULL) return(ret);
 
     if (cmd == (BIO_CB_READ|BIO_CB_RETURN)) {
-        BIO_printf(out,"read from %p [%p] (%d bytes => %ld (0x%lX))\n",
-                   bio, argp, argi, (long)ret, (long)ret);
-        BIO_dump(out,(char *)argp,(int)ret);
+        BIO_printf(out,"read from %p [%p] (%ld bytes => %ld (0x%lX))\n",
+                   bio, argp, requested, done, done);
+        if (done > 0)
+            BIO_dump(out,(char *)argp,(int)done);
         return(ret);
     }
     else if (cmd == (BIO_CB_WRITE|BIO_CB_RETURN)) {
-        BIO_printf(out,"write to %p [%p] (%d bytes => %ld (0x%lX))\n",
-                   bio, argp, argi, (long)ret, (long)ret);
-        BIO_dump(out,(char *)argp,(int)ret);
+        BIO_printf(out,"write to %p [%p] (%ld bytes => %ld (0x%lX))\n",
+                   bio, argp, requested, done, done);
+        if (done > 0)
+            BIO_dump(out,(char *)argp,(int)done);
     }
     return ret;
 }
@@ -1459,7 +1476,7 @@ static void start_connect(struct connection * c)
         SSL_set_bio(c->ssl, bio, bio);
         SSL_set_connect_state(c->ssl);
         if (verbosity >= 4) {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if AB_BIO_CALLBACK_EX
             BIO_set_callback_ex(bio, ssl_print_cb);
 #else
             BIO_set_callback(bio, ssl_print_cb);

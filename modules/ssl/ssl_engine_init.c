@@ -1688,7 +1688,9 @@ static apr_status_t ssl_init_server_certs(server_rec *s,
                          num_bits, vhost_id, certfile);
         }
     }
-#if !MODSSL_USE_OPENSSL_PRE_1_1_API
+#if !MODSSL_USE_OPENSSL_PRE_1_1_API && !defined(OPENSSL_IS_AWSLC)
+    /* In AWS-LC, SSL_CTX_set_dh_auto() is a deprecated stub that
+     * does nothing. */
     if (!custom_dh_done) {
         /* If no parameter is manually configured, enable auto
          * selection. */
