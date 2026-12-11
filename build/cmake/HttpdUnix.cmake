@@ -467,7 +467,14 @@ foreach(m4 ${HTTPD_M4_FILES})
         endif()
         foreach(oo ${o})
           if(oo MATCHES "\\.lo$")
-            string(REGEX REPLACE "\\.lo$" ".c" oo "${oo}")
+            # A module converted to C++ has the .cpp file in place of the
+            # .c file; config.m4 still names the object (ssl_util_ssl.lo).
+            string(REGEX REPLACE "\\.lo$" "" stem "${oo}")
+            if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/modules/${modpath}/${stem}.cpp")
+              set(oo "${stem}.cpp")
+            else()
+              set(oo "${stem}.c")
+            endif()
             list(APPEND srcs "${oo}")
           endif()
         endforeach()
@@ -482,6 +489,18 @@ foreach(m4 ${HTTPD_M4_FILES})
     set(HTTPD_MOD_${name}_DEFAULT "${default}")
   endwhile()
 endforeach()
+
+# C++ sources (the C++ mod_ssl) build as C++17, without exceptions or
+# RTTI.  The C++ compiler is needed only when a module has a .cpp source.
+set(HTTPD_HAVE_CXX_SOURCES FALSE)
+foreach(name ${HTTPD_ALL_MODULES})
+  if(HTTPD_MOD_${name}_SOURCES MATCHES "\\.cpp(;|$)")
+    set(HTTPD_HAVE_CXX_SOURCES TRUE)
+  endif()
+endforeach()
+if(HTTPD_HAVE_CXX_SOURCES)
+  enable_language(CXX)
+endif()
 
 # Requirements of modules whose configure checks look for a library.  A
 # module that maps to a variable which is false is skipped.  Modules not
@@ -547,6 +566,13 @@ function(httpd_add_module name)
   target_compile_definitions(${target} PRIVATE ${HTTPD_MOD_${name}_DEFS})
   target_include_directories(${target} PRIVATE ${HTTPD_MOD_${name}_INCLUDES})
   add_dependencies(${target} test_char_header)
+  if(HTTPD_MOD_${name}_SOURCES MATCHES "\\.cpp(;|$)")
+    set_target_properties(${target} PROPERTIES
+      CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    target_compile_options(${target} PRIVATE
+      $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>
+      $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+  endif()
   if(APPLE)
     # Resolve server symbols when httpd loads the module, as libtool does.
     target_link_options(${target} PRIVATE -undefined dynamic_lookup)
