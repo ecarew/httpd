@@ -224,7 +224,9 @@ jobs:
             root="$HOME/aws-lc"
           fi
           # Replaces any -DOPENSSL_ROOT_DIR set above; the last one wins.
-          args="$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root"
+          # The AWS-LC builds have no warnings, so they keep it that way
+          # with -Werror (HTTPD_WERROR).
+          args="$CMAKE_ARGS -DOPENSSL_ROOT_DIR=$root -DHTTPD_WERROR=ON"
           # On Linux, leave out the modules that bring the system OpenSSL
           # into the process next to AWS-LC, whose symbols have the same
           # names: mod_md (through libcurl), mod_session_crypto (APR-util's

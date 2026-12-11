@@ -87,6 +87,17 @@ if(NOT HTTPD_SANITIZE STREQUAL "")
   message(STATUS "Sanitizers: ${HTTPD_SANITIZE}")
 endif()
 
+# -Werror for the server, modules and support programs; not for the
+# configure checks (try_compile does not see add_compile_options) nor for
+# modules built later with apxs.  It adds no -W options of its own, so it
+# turns the compiler's default warnings into errors.  Maintainer mode's
+# -std=c89 -Werror can't do this with AWS-LC, whose headers need C99.
+option(HTTPD_WERROR "Treat compiler warnings as errors" OFF)
+if(HTTPD_WERROR)
+  add_compile_options(-Werror)
+  message(STATUS "Warnings are errors (HTTPD_WERROR)")
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
