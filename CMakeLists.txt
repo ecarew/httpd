@@ -32,6 +32,11 @@ IF(NOT WIN32)
   RETURN()
 ENDIF()
 
+# modules/ssl/ssl_util_ssl.cpp: the C++ mod_ssl (bssl::UniquePtr, AWS-LC).
+ENABLE_LANGUAGE(CXX)
+SET(CMAKE_CXX_STANDARD 17)
+SET(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 FIND_PACKAGE(LibXml2)
 FIND_PACKAGE(Lua51)
 FIND_PACKAGE(OpenSSL)
@@ -632,7 +637,7 @@ SET(mod_ssl_extra_sources
   modules/ssl/ssl_engine_pphrase.c   modules/ssl/ssl_engine_rand.c
   modules/ssl/ssl_engine_vars.c      modules/ssl/ssl_scache.c
   modules/ssl/ssl_util.c             modules/ssl/ssl_util_ocsp.c
-  modules/ssl/ssl_util_ssl.c         modules/ssl/ssl_util_stapling.c
+  modules/ssl/ssl_util_ssl.cpp       modules/ssl/ssl_util_stapling.c
 )
 SET(mod_status_extra_defines         STATUS_DECLARE_EXPORT)
 SET(mod_watchdog_install_lib 1)
