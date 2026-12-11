@@ -1,8 +1,9 @@
 # AWS-LC support and a Unix CMake build for httpd 2.4: summary of a fork
 
-**Last updated:** 2026-12-08
-**Fork:** <https://github.com/ecarew/httpd>, branches based on `2.4.x` at
-`076db7ee40` (2.4.71 development)
+**Last Modified:** 2026-12-11
+**Expires:** 2027-03-11
+**Fork:** <https://github.com/ecarew/httpd>, branches based on `2.4.x`,
+last merged at `701c1fa992` (2026-12-08, 2.4.72 development)
 **Status:** nothing has been proposed upstream yet. This summary is to ask
 whether any of it is wanted, and in what form.
 
@@ -93,6 +94,27 @@ unchanged.
   found at run time.
 - **TLS library:** `OPENSSL_ROOT_DIR` selects OpenSSL or AWS-LC; the
   configure output names which one was found.
+- **Modules with extra libraries** (`build/cmake/HttpdModuleDeps.cmake`)
+  follow each module's configure check and are skipped, as with
+  configure, when the library is missing: mod_http2 and mod_proxy_http2
+  (nghttp2, with the same `H2_NG2_*` feature macros), mod_md (jansson,
+  libcurl), mod_lua, mod_brotli, mod_xml2enc and mod_proxy_html
+  (libxml2), the LDAP modules (APR-util with LDAP), mod_session_crypto
+  (APR-util with `apr_crypto`), mod_socache_dc and mod_privileges.
+  `HTTPD_MODULES_DISABLE` leaves modules out of a selection.
+- **Support programs** (`build/cmake/HttpdSupport.cmake`) build and
+  install as `support/Makefile.in` does: `htpasswd`, `htdigest`, `htdbm`,
+  `ab` (with the TLS library), `logresolve`, `httxt2dbm`, `htcacheclean`,
+  `rotatelogs`, `checkgid`, `fcgistarter`, `suexec` when mod_suexec is
+  built, and the scripts `apachectl`, `envvars` and `dbmmanage`. As with
+  `make install`, `httpd.conf` and `extra/*.conf` go to `conf/original/`,
+  and to `conf/` only where a file is missing.
+- **Sanitizers:** `HTTPD_SANITIZE=address|undefined|...` builds the
+  server, modules and support programs with `-fsanitize=`, and puts the
+  same flags in the installed `config_vars.mk`, so that modules built
+  later with apxs (the test frameworks' C modules among them) are
+  sanitized too. A finding is fatal unless `HTTPD_SANITIZE_RECOVER=ON`.
+  Section 3 lists what this found.
 - **apxs** (`build/cmake/HttpdApxs.cmake`): install puts in place what
   `make install` does for building modules outside the tree. `bin/apxs`
   is generated from `support/apxs.in` unchanged and builds with APR's
@@ -102,56 +124,116 @@ unchanged.
   public headers include `os.h`, `unixd.h` and the module headers other
   modules use. The installed headers match an autotools install, and
   `config_vars.mk` differs only in variables the in-tree build uses.
-- **Tested:** on macOS, 89 modules and 3 MPMs build with no warnings, and
-  static-file latency matches the autotools build. `apxs -q`, `-g` and
-  `-c -i -a` build, install and enable a module that serves requests.
-  The perl test framework, configured with the CMake-installed apxs (which
-  builds its test modules), gives these results with OpenSSL 3:
-  - `HTTPD_MODULES=most`: 145 files and 5954 tests, all passing.
-  - `HTTPD_MODULES=all`: 146 files and 7207 tests. This matches the
-    autotools baseline, except that `brotli.t` and `lua.t` skip because
-    those modules are not built yet.
+- **The pytest suites** (`test/modules/*` and `test/pytest_suite`) run
+  against a CMake install as `make check-all-pytest` runs them against
+  the check tree. `build/cmake/HttpdTests.cmake` writes the suites'
+  `config.ini` and builds the `h2ws` test client; `test/pyhttpd/env.py`
+  takes the client directory from `config.ini` (a new, optional
+  `clients_dir`), since `test/clients` has only an autotools Makefile;
+  and `test/cmake-unix-pytest.sh` runs `test/runtests.sh`, giving
+  `pytest_suite` a copy of the installed `httpd.conf` with every built
+  module enabled, as `check-conf` does.
+- **Tested:** with `HTTPD_MODULES=all`, 124 modules and 3 MPMs build on
+  macOS with no warnings with OpenSSL 3; with `most`, static-file latency
+  matched the autotools build. `apxs -q`, `-g` and `-c -i -a` build, install and
+  enable a module that serves requests. The perl test framework,
+  configured with the CMake-installed apxs (which builds its test
+  modules), passes:
 
-  In both runs the `ab` tests are left out, since no `ab` is installed.
-- **CI on Linux (Ubuntu) and macOS** configures, builds and installs, then
-  runs two scripts:
+  | Build | Files | Tests |
+  |---|---|---|
+  | Linux CI (Ubuntu), OpenSSL 3; also under UBSan and under ASan | 146 | 7520 |
+  | macOS (by hand, Apple silicon), OpenSSL 3, `heartbeat.t` skipped | 145 | 7496 |
+  | Linux CI, AWS-LC v5.15.0, the AWS-LC test list | 130 | 7063 |
+  | macOS (by hand), Homebrew AWS-LC, the AWS-LC test list | 129 | 7043 |
+
+  The `ab`, `brotli`, `lua` and `proxy_html` tests are included. On macOS
+  the pytest suites pass too, apart from failures caused by the machine:
+  the session suite (Homebrew's apr-util, section 4) and nine PHP tests
+  (a deprecation notice from php-fpm 8.6 in their output).
+  `modules/http2` alone has 316 passed and no failures.
+- **CI on Linux (Ubuntu) and macOS** configures, builds and installs, then:
   - `test/cmake-unix-smoke.sh` checks that every built module loads
     together, then starts httpd and fetches a page over HTTP and HTTPS.
   - `test/cmake-unix-test-framework.sh` builds and loads a module with
     the installed `apxs`, then runs the perl test framework against the
-    install. These steps were added on 2026-12-08, and their first CI run
-    was still in progress when this was written.
-- **Not done yet:** the support programs (`ab`, `htpasswd`, `apachectl`,
-  ...); modules with extra dependencies (mod_http2, mod_md, mod_lua,
-  mod_brotli, mod_proxy_html, the LDAP modules); BSD; the pytest suites
-  against a CMake build.
+    install. `t/modules/heartbeat.t` is skipped on GitHub's macOS
+    runners, where none of mod_heartbeat's multicast packets arrive; it
+    passes on Linux runners and on a Mac.
+  - Two Linux jobs repeat this under UBSan and under ASan, the ASan job
+    against APR and APR-util 1.7 built with `--enable-pool-debug`, so
+    that each pool allocation is a malloc ASan can see. Both pass.
+  - A Linux job runs the pytest suites in place of the perl framework,
+    as linux.yml's "Python pytest test suites" job does. In its first
+    runs (2026-12-11), it passed on `cmake/aws-lc` (3380 passed, 677
+    skipped), and on `cmake/unix` failed one test that depends on timing,
+    `modules/http2/test_600_h2proxy.py::test_h2_600_32[0]`: the test's
+    proxied response ended with 200 before the backend's error arrived,
+    and the test allows 502 or 503 only. Run again, `cmake/unix` passed
+    too (3380 passed).
+
+  GitHub's macOS arm64 runners have been short of capacity, so the macOS
+  jobs were often cancelled before starting; the results above for macOS
+  are from runs by hand of the same steps.
+- **Not done yet:** BSD; a ThreadSanitizer job.
 
 **With AWS-LC (branch `cmake/aws-lc`,** which is `tls/aws-lc` with
 `cmake/unix` merged). CI adds a Linux job that builds AWS-LC v5.15.0
 into its own prefix and checks that mod_ssl links it (not the system
-OpenSSL, which has the same library names) before the smoke test; it
-passes. A macOS job using Homebrew's `aws-lc` is defined, but GitHub has
-not yet assigned it a runner (its macOS arm64 runners are short of
-capacity), so it has not run in CI. The same steps run by hand on macOS
-(Apple silicon, Homebrew `aws-lc` 5.15.0) pass: configure finds AWS-LC,
-mod_ssl links Homebrew's AWS-LC libraries, all 90 modules load together,
-and the HTTP and HTTPS fetches succeed. The compiler warnings are the ones
-listed in section 1. In the AWS-LC jobs the perl framework step runs the
+OpenSSL, which has the same library names) before the smoke test. As
+linux.yml's AWS-LC job does (`--disable-md --disable-crypto
+--disable-ldap`), it leaves out the modules that would bring the system
+OpenSSL into the process next to AWS-LC, whose symbols have the same
+names: mod_md (through libcurl), mod_session_crypto (APR-util's OpenSSL
+driver) and the LDAP modules; built with them, httpd died at startup.
+macOS keeps each library's symbols apart, so the macOS job, using
+Homebrew's `aws-lc`, keeps them. In both, the perl framework runs the
 same tests as the autotools AWS-LC job, leaving out the ones that need
-renegotiation (section 1). With `HTTPD_MODULES=most` on macOS, a local
-run of the whole framework against the CMake AWS-LC build had no
-failures outside the tests that need renegotiation and a few known to be
-timing-sensitive.
+renegotiation (section 1), and passes (the table above; on macOS by
+hand, Homebrew `aws-lc` 5.16.0). The compiler warnings are the ones
+listed in section 1, plus the same `BIO_set_callback` deprecation in
+`ab`.
 
-## 3. An observation from CI
+## 3. What the sanitizers found (branch `fix/ubsan`)
 
-The Windows "Default" job fails one pytest test,
+Under UBSan, the perl test framework against the CMake build stopped on
+three cases of undefined behaviour in 2.4.x. Trunk has fixed all three,
+but two of its fixes were not backported and the third changed the API.
+`fix/ubsan` has a 2.4.x fix for each, and `cmake/unix` includes it:
+
+| Commit | Finding and fix |
+|---|---|
+| `e30693f6c3` | `http_filters.c:270`, `parse_chunk_size()`: a 16-hex-digit chunk size from a client shifts a signed value into overflow, before the overflow check. A cherry-pick of trunk's r1874102 (2020), which allows four bits fewer (32 MiB maximum chunk size on 32-bit). |
+| `25285d1ab3` | `mod_access_compat.c:112` and `:135`, `mod_authz_core.c:517`: `AP_METHOD_BIT << 63` shifts into the sign bit of `apr_int64_t`, so UBSan stops httpd at startup on any config with `<Limit>` or `Order`. Trunk introduced the unsigned `ap_method_mask_t` (an API and ABI change); for 2.4.x only `AP_METHOD_BIT` becomes unsigned, so the masks and existing modules are unchanged. |
+| `2621b3a9e9` | `mod_proxy_http.c:928`: a backend header with an empty value forms `&value[-1]`. The trailing-whitespace strip is skipped for an empty value; trunk replaced the loop with `ap_cstr_stripws()`, which is not in 2.4.x. |
+
+ASan, with APR's pool debugging, found nothing.
+
+## 4. Observations from CI and testing
+
+**APR's `alloc_size` attribute on `apr_pstrmemdup()`.** GCC's UBSan
+(`-fsanitize=object-size`) reported reading the terminating NUL of a
+string from `apr_pstrmemdup()` (in `server/util_regex.c`) as out of
+bounds. APR declares `apr_pstrmemdup()` and `apr_pmemdup()` with
+`__attribute__((alloc_size(3)))`, but `apr_pstrmemdup()` allocates n + 1
+bytes. The declaration is the same in APR 1.7, 1.8 and trunk, so this
+is an APR bug; the CMake build turns `object-size` off for GCC.
+
+**Homebrew's apr-util and OpenSSL 4.** Homebrew now builds apr-util 1.6.6
+against OpenSSL 4, which no longer has the ENGINE API that apr-util's
+OpenSSL crypto driver calls. mod_session_crypto loads that driver at
+startup, so httpd fails to start, unless mod_ssl has already loaded
+OpenSSL 3 into the process. This affects any httpd build on macOS using
+Homebrew's apr-util, not only the CMake one.
+
+**The Windows pytest failure.** The Windows "Default" job fails one
+pytest test,
 `modules/cache/test_003_socache.py::TestCacheSocache::test_cache_003_02_socache_retrieve`
 (the second request returns a fresh body instead of the cached one). It
 fails the same way on the fork's branches and in apache/httpd's own
 Windows run on `076db7ee40`, so it is not caused by these changes.
 
-## 4. Experimental, not proposed
+## 5. Experimental, not proposed
 
 `tls/uniqueptr` builds `modules/ssl/ssl_util_ssl.c` as C++17, using
 AWS-LC's `bssl::UniquePtr` for ownership of `X509`, `EVP_PKEY` and the
@@ -159,14 +241,16 @@ like. It is an experiment toward modernizing mod_ssl in the fork, needs
 AWS-LC or BoringSSL headers, and is listed only so the branches are all
 accounted for.
 
-## 5. Questions
+## 6. Questions
 
 1. Is AWS-LC support in mod_ssl of interest, and if so, on `trunk` first
    with a backport proposal for 2.4.x?
-2. Is a Unix CMake build of interest alongside autotools, or only once it
-   covers the support programs, the remaining modules and the pytest
-   suites?
-3. Which form do you prefer for proposals: GitHub pull requests against
+2. Is a Unix CMake build of interest alongside autotools? It now covers
+   every module, the support programs, apxs and both test suites.
+3. Are the three UBSan fixes for 2.4.x (section 3) wanted as backport
+   proposals, and is the `AP_METHOD_BIT` change acceptable for 2.4.x in
+   place of `ap_method_mask_t`?
+4. Which form do you prefer for proposals: GitHub pull requests against
    apache/httpd, patches on dev@, or Bugzilla?
-4. Would AWS-LC jobs in the project's own CI be welcome, given the tests
+5. Would AWS-LC jobs in the project's own CI be welcome, given the tests
    it has to leave out?
