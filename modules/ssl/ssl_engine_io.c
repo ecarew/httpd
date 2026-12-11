@@ -1231,8 +1231,8 @@ static int cert_time_invalid(const X509 *cert)
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L
     return X509_check_certificate_times(NULL, cert, NULL) != 1;
 #else
-    return X509_cmp_current_time(X509_get_notBefore(cert)) >= 0
-        || X509_cmp_current_time(X509_get_notAfter(cert)) <= 0;
+    return X509_cmp_current_time(X509_get0_notBefore(cert)) >= 0
+        || X509_cmp_current_time(X509_get0_notAfter(cert)) <= 0;
 #endif
 }
 
@@ -2430,7 +2430,7 @@ static void ssl_io_data_dump(conn_rec *c, server_rec *s,
 
 #define MODSSL_IO_DUMP_MAX APR_UINT16_MAX
 
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if MODSSL_HAVE_BIO_CALLBACK_EX
 static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
                          size_t len, int argi, long argl, int rc,
                          size_t *processed)
@@ -2444,7 +2444,7 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
     server_rec *s;
 
     /* unused */
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if MODSSL_HAVE_BIO_CALLBACK_EX
     (void)argi;
 #endif
     (void)argl;
@@ -2457,12 +2457,13 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
 
     if (   cmd == (BIO_CB_WRITE|BIO_CB_RETURN)
         || cmd == (BIO_CB_READ |BIO_CB_RETURN) ) {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if MODSSL_HAVE_BIO_CALLBACK_EX
         apr_size_t requested_len = len;
         /*
-         * On OpenSSL >= 3 rc uses the meaning of the BIO_read_ex and
-         * BIO_write_ex functions return value and not the one of
-         * BIO_read and BIO_write. Hence 0 indicates an error.
+         * With the extended callback (OpenSSL 3, AWS-LC) rc uses the
+         * meaning of the BIO_read_ex and BIO_write_ex functions return
+         * value and not the one of BIO_read and BIO_write. Hence 0
+         * indicates an error.
          */
         int ok = (rc > 0);
 #else
@@ -2470,7 +2471,7 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
         int ok = (rc >= 0);
 #endif
         if (ok) {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if MODSSL_HAVE_BIO_CALLBACK_EX
             apr_size_t actual_len = *processed;
 #else
             apr_size_t actual_len = (apr_size_t)rc;
@@ -2518,7 +2519,7 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
 
 static APR_INLINE void set_bio_callback(BIO *bio, void *arg)
 {
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+#if MODSSL_HAVE_BIO_CALLBACK_EX
     BIO_set_callback_ex(bio, modssl_io_cb);
 #else
     BIO_set_callback(bio, modssl_io_cb);

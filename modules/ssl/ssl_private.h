@@ -205,6 +205,27 @@
 #define HAVE_SSL_CTX_PARAMS
 #endif
 
+/* The extended BIO callback (BIO_set_callback_ex), with the OpenSSL 3
+ * meaning of its arguments.  AWS-LC has it although it reports an
+ * OpenSSL 1.1.1 version number, and deprecates BIO_set_callback. */
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L || defined(OPENSSL_IS_AWSLC)
+#define MODSSL_HAVE_BIO_CALLBACK_EX 1
+#else
+#define MODSSL_HAVE_BIO_CALLBACK_EX 0
+#endif
+
+#if defined(OPENSSL_IS_AWSLC)
+/* AWS-LC keeps RAND_egd() only as a stub that seeds nothing, so treat
+ * "SSLRandomSeed ... egd:" as unsupported, as with OpenSSL 1.1 and
+ * later. */
+#undef HAVE_RAND_EGD
+/* AWS-LC has no TLSv1.3 post-handshake authentication:
+ * SSL_verify_client_post_handshake() is a stub that always fails. */
+#define MODSSL_HAVE_POST_HANDSHAKE_AUTH 0
+#else
+#define MODSSL_HAVE_POST_HANDSHAKE_AUTH 1
+#endif
+
 /* session id constness */
 #if MODSSL_USE_OPENSSL_PRE_1_1_API
 #define IDCONST

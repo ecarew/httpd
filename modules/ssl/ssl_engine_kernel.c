@@ -1032,6 +1032,18 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
 }
 
 #if SSL_HAVE_PROTOCOL_TLSV1_3
+/* Request the client certificate after the handshake.  Fails at once where
+ * the library has no post-handshake authentication.  */
+static int verify_client_post_handshake(SSL *ssl)
+{
+#if MODSSL_HAVE_POST_HANDSHAKE_AUTH
+    return SSL_verify_client_post_handshake(ssl);
+#else
+    (void)ssl;
+    return 0;
+#endif
+}
+
 /*
  *  Access Handler, modern flavour, for SSL/TLS v1.3 and onward. 
  *  Only client certificates can be requested, everything else stays.
@@ -1104,7 +1116,7 @@ static int ssl_hook_Access_modern(request_rec *r, SSLSrvConfigRec *sc, SSLDirCon
 
             SSL_set_verify(ssl, vmode_needed, ssl_callback_SSLVerify);
 
-            if (SSL_verify_client_post_handshake(ssl) != 1) {
+            if (verify_client_post_handshake(ssl) != 1) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, APLOGNO(10158)
                               "cannot perform post-handshake authentication");
                 ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, r->server);
