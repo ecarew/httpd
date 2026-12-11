@@ -4,8 +4,9 @@
 #
 # Each entry is a data race that httpd 2.4.x has on purpose, or one that
 # TSan reports only because APR was not built with TSan.  None changes what
-# the server does.  A report that is not suppressed here is new, and fails
-# the CI job.  Thread leaks at process exit are turned off in TSAN_OPTIONS
+# the server does.  The races that were bugs are fixed on fix/tsan instead.
+# A report that is not suppressed here is new, and fails the CI job.
+# Thread leaks at process exit are turned off in TSAN_OPTIONS
 # (report_thread_leaks=0), not here.
 
 # --- Lock-free designs, with the race described in the code ------------
@@ -14,6 +15,11 @@
 # condition in this design"; a reader copies a cache element and checks
 # its two timestamps to detect a concurrent update.
 race:cached_explode
+
+# modules/loggers/mod_log_config.c, log_request_time(): the same design
+# for the CLF time string ("optimistic caching with logic to detect and
+# correct race conditions").
+race:log_request_time
 
 # server/mpm/event/event.c: the listener reads queues_next_expiry without
 # the timeout mutex; workers only ever lower it, and the listener looks
@@ -27,17 +33,13 @@ race:^queues_next_expiry$
 race:update_child_status_internal
 race:hb_monitor
 
-# --- Event MPM state flags ---------------------------------------------
+# --- MPM state ---------------------------------------------------------
 
-# Plain int flags that one thread sets and others poll, to start and stop
-# the listener and workers.
-race:^listener_may_exit$
-race:^start_thread_may_exit$
-race:^dying$
+# server/mpm/event/event.c, event_query(): ap_mpm_query(AP_MPMQ_MPM_STATE)
+# reads retained->mpm->mpm_state, which the child's main thread sets.  The
+# field is a plain int in a struct that os/unix/unixd.h exports to every
+# Unix MPM, so making it atomic is an API change.
 race:event_query
-# server/mpm_fdqueue.c: queue_info->terminated is set with idlers_mutex
-# held, and read by ap_queue_info_wait_for_idler() after it unlocks.
-race:ap_queue_info_term
 
 # --- APR atomics -------------------------------------------------------
 
@@ -47,9 +49,3 @@ race:ap_queue_info_term
 race:ap_queue_info_push_pool
 race:ap_queue_info_pop_pool
 race:ap_queue_info_free_idle_pools
-
-# --- mod_http2 ---------------------------------------------------------
-
-# modules/http2/h2_workers.c, workers_pool_cleanup(): the debug message at
-# child exit reads the worker counts before taking workers->lock.
-race:workers_pool_cleanup
