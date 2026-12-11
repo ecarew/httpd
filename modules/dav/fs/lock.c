@@ -299,7 +299,9 @@ static apr_status_t dav_fs_lockdb_cleanup(void *data)
      * pending writes, and the next opener must not overlap it. */
     if (lockdb->info->db) {
         dav_dbm_close(lockdb->info->db);
+        lockdb->info->db = NULL;
     }
+    lockdb->info->opened = 0;
 
     apr_global_mutex_unlock(lockdb->info->conf->lockdb_mutex);
 
@@ -399,8 +401,13 @@ static dav_error * dav_fs_open_lockdb(request_rec *r, int ro, int force,
 */
 static void dav_fs_close_lockdb(dav_lockdb *lockdb)
 {
-    apr_pool_cleanup_run(lockdb->info->pool, lockdb,
-                         dav_fs_lockdb_cleanup);
+    /* The database is opened lazily.  Only once it is open is the mutex
+     * held and the cleanup registered; apr_pool_cleanup_run() would run
+     * the cleanup, and unlock the mutex, either way. */
+    if (lockdb->info->opened) {
+        apr_pool_cleanup_run(lockdb->info->pool, lockdb,
+                             dav_fs_lockdb_cleanup);
+    }
 }
 
 /*
