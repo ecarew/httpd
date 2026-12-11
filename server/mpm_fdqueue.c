@@ -37,7 +37,7 @@ struct fd_queue_info_t
                                    */
     apr_thread_mutex_t *idlers_mutex;
     apr_thread_cond_t *wait_for_idler;
-    int terminated;
+    apr_uint32_t terminated;  /* atomic */
     int max_idlers;
     int max_recycled_pools;
     apr_uint32_t recycled_pools_count;
@@ -199,7 +199,7 @@ apr_status_t ap_queue_info_wait_for_idler(fd_queue_info_t *queue_info,
         }
     }
 
-    if (queue_info->terminated) {
+    if (apr_atomic_read32(&queue_info->terminated)) {
         return APR_EOF;
     }
     else {
@@ -305,7 +305,7 @@ apr_status_t ap_queue_info_term(fd_queue_info_t *queue_info)
         return rv;
     }
 
-    queue_info->terminated = 1;
+    apr_atomic_set32(&queue_info->terminated, 1);
     apr_thread_cond_broadcast(queue_info->wait_for_idler);
 
     return apr_thread_mutex_unlock(queue_info->idlers_mutex);
