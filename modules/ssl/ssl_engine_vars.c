@@ -691,9 +691,12 @@ static char *ssl_var_lookup_ssl_cert_valid(apr_pool_t *p, const ASN1_TIME *tm)
 static char *ssl_var_lookup_ssl_cert_remain(apr_pool_t *p, const ASN1_TIME *tm)
 {
 #if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
-    int diff;
+    int diff, secs;
 
-    if (ASN1_TIME_check(tm) != 1 || ASN1_TIME_diff(&diff, NULL, NULL, tm) != 1) {
+    /* AWS-LC and BoringSSL always write the seconds; OpenSSL allows
+     * NULL for them. */
+    if (ASN1_TIME_check(tm) != 1
+        || ASN1_TIME_diff(&diff, &secs, NULL, tm) != 1) {
         return "0";
     }
 #else
