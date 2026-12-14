@@ -277,9 +277,32 @@ jobs:
           pipx install uv
 
       # The python packages come from test/pyproject.toml and uv.lock.
+      # The test clients have no overall time limit (curl gets only
+      # --connect-timeout), so a request the server never answers stops
+      # the job until its 60 minute timeout, with nothing logged; it has
+      # happened right after http2/test_002_curl_basics.py.  So the step
+      # gets its own limit, well above the usual 13 minutes, which lets
+      # the steps below run; and pytest dumps every thread's stack when a
+      # test runs over 5 minutes, which names the test and the call.
       - name: pytest suites
         if: matrix.pytest
-        run: bash test/cmake-unix-pytest.sh build-cmake
+        timeout-minutes: 35
+        run: bash test/cmake-unix-pytest.sh build-cmake -o faulthandler_timeout=300
+
+      - name: Processes and server log after a failed pytest run
+        if: failure() && matrix.pytest
+        run: |
+          ps -eo pid,ppid,etime,stat,wchan:24,args \
+            | grep -E '[h]ttpd|[c]url|[n]ghttp|[h]2load|[p]ytest' || true
+          tail -n 300 test/gen/apache/logs/error_log || true
+
+      - name: Keep the server logs of a failed pytest run
+        if: failure() && matrix.pytest
+        uses: actions/upload-artifact@v7
+        with:
+          name: pytest-logs-${{ strategy.job-index }}
+          path: test/gen/apache/logs
+          if-no-files-found: ignore
 
       - name: Check out the perl test framework
         if: ${{ !matrix.pytest }}
