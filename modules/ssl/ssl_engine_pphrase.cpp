@@ -28,9 +28,32 @@
                                   else use it, and get a new one
                                   every six months.''
                                            -- Clifford Stoll     */
-#include "ssl_private.h"
 
+/* C++, as ssl_util_ssl.cpp: TLS objects are held by bssl::UniquePtr
+ * instead of explicit *_free calls, so this file needs AWS-LC (or
+ * BoringSSL).  The exported functions keep C linkage and their C
+ * signatures.
+ *
+ * With AWS-LC, MODSSL_HAVE_ENGINE_API and MODSSL_HAVE_OPENSSL_STORE are
+ * 0, so the ENGINE and OSSL_STORE code below is not compiled.  It is
+ * left as it was in C, unconverted and untested here; W3 step 2 removes
+ * it with the other OpenSSL-only paths. */
+
+/* The TLS library headers come first, outside the extern "C" block
+ * below: they contain templates, which cannot have C linkage.  Their
+ * include guards make the later includes from ssl_private.h no-ops. */
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_IS_BORINGSSL)
+#error "ssl_engine_pphrase.cpp needs bssl::UniquePtr (AWS-LC or BoringSSL)"
+#endif
+
+#include <openssl/evp.h>
 #include <openssl/ui.h>
+
+extern "C" {
+#include "ssl_private.h"
+}
 #if MODSSL_HAVE_OPENSSL_STORE
 #include <openssl/store.h>
 #endif
@@ -113,7 +136,7 @@ static const char *asn1_table_vhost_key(SSLModConfigRec *mc, apr_pool_t *p,
                      APR_HASH_KEY_STRING, keyptr);
     }
 
-    return (char *)keyptr;
+    return static_cast<char *>(keyptr);
 }
 
 /*  _________________________________________________________________
@@ -125,15 +148,17 @@ static const char *asn1_table_vhost_key(SSLModConfigRec *mc, apr_pool_t *p,
 #define BUILTIN_DIALOG_BACKOFF 2
 #define BUILTIN_DIALOG_RETRIES 5
 
-static apr_file_t *writetty = NULL;
-static apr_file_t *readtty = NULL;
+static apr_file_t *writetty = nullptr;
+static apr_file_t *readtty = nullptr;
 
-int ssl_pphrase_Handle_CB(char *, int, int, void *);
+/* Not static, as in the C file; C linkage keeps the symbol mod_ssl.so
+ * exports. */
+extern "C" int ssl_pphrase_Handle_CB(char *, int, int, void *);
 
 static char *pphrase_array_get(apr_array_header_t *arr, int idx)
 {
     if ((idx < 0) || (idx >= arr->nelts)) {
-        return NULL;
+        return nullptr;
     }
 
     return ((char **)arr->elts)[idx];
@@ -146,7 +171,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
     SSLModConfigRec *mc = myModConfig(s);
     SSLSrvConfigRec *sc = mySrvConfig(s);
     const char *key_id = asn1_table_vhost_key(mc, p, sc->vhost_id, idx);
-    EVP_PKEY *pPrivateKey = NULL;
+    bssl::UniquePtr<EVP_PKEY> pPrivateKey;
     ssl_asn1_t *asn1;
     int nPassPhrase = (*pphrases)->nelts;
     int nPassPhraseRetry = 0;
@@ -170,7 +195,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
     ppcb_arg.p                     = p;
     ppcb_arg.aPassPhrase           = *pphrases;
     ppcb_arg.nPassPhraseCur        = 0;
-    ppcb_arg.cpPassPhraseCur       = NULL;
+    ppcb_arg.cpPassPhraseCur       = nullptr;
     ppcb_arg.nPassPhraseDialog     = 0;
     ppcb_arg.nPassPhraseDialogCur  = 0;
     ppcb_arg.bPassPhraseDialogOnce = TRUE;
@@ -217,18 +242,19 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
          * phrases to OpenSSL
          */
 
-        ppcb_arg.cpPassPhraseCur = NULL;
+        ppcb_arg.cpPassPhraseCur = nullptr;
 
         /* Ensure that the error stack is empty; some SSL
          * functions will fail spuriously if the error stack
          * is not empty. */
         ERR_clear_error();
 
-        pPrivateKey = modssl_read_privatekey(ppcb_arg.pkey_file,
-                                             ssl_pphrase_Handle_CB, &ppcb_arg);
+        pPrivateKey.reset(modssl_read_privatekey(ppcb_arg.pkey_file,
+                                                 ssl_pphrase_Handle_CB,
+                                                 &ppcb_arg));
         /* If the private key was successfully read, nothing more to
            do here. */
-        if (pPrivateKey != NULL)
+        if (pPrivateKey)
             break;
 
         /*
@@ -254,7 +280,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
 #else
         if (sc->server->pphrase_dialog_type == SSL_PPTYPE_PIPE
 #endif
-            && ppcb_arg.cpPassPhraseCur != NULL
+            && ppcb_arg.cpPassPhraseCur != nullptr
             && nPassPhraseRetry < BUILTIN_DIALOG_RETRIES ) {
             apr_file_printf(writetty, "Apache:mod_ssl:Error: Pass phrase incorrect "
                     "(%d more retr%s permitted).\n",
@@ -279,7 +305,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
         /*
          * Ok, anything else now means a fatal error.
          */
-        if (ppcb_arg.cpPassPhraseCur == NULL) {
+        if (ppcb_arg.cpPassPhraseCur == nullptr) {
             if (ppcb_arg.nPassPhraseDialogCur && pkey_mtime &&
                 !isatty(fileno(stdout))) /* XXX: apr_isatty() */
             {
@@ -314,7 +340,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
         return ssl_die(s);
     }
 
-    if (pPrivateKey == NULL) {
+    if (!pPrivateKey) {
         ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO(02581)
                      "Init: Unable to read server private key from file %s",
                      ppcb_arg.pkey_file);
@@ -331,7 +357,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
                      "required", key_id);
     }
     else {
-        if (ppcb_arg.cpPassPhraseCur != NULL) {
+        if (ppcb_arg.cpPassPhraseCur != nullptr) {
             ap_log_error(APLOG_MARK, APLOG_DEBUG, 0,
                          s, APLOGNO(02583)
                          "encrypted %s private key - pass phrase "
@@ -348,15 +374,16 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
     /*
      * Ok, when we have one more pass phrase store it
      */
-    if (ppcb_arg.cpPassPhraseCur != NULL) {
-        *(const char **)apr_array_push(ppcb_arg.aPassPhrase) =
+    if (ppcb_arg.cpPassPhraseCur != nullptr) {
+        *static_cast<const char **>(apr_array_push(ppcb_arg.aPassPhrase)) =
             ppcb_arg.cpPassPhraseCur;
         nPassPhrase++;
     }
 
     /* Cache the private key in the global module configuration so it
-     * can be used after subsequent reloads. */
-    asn1 = ssl_asn1_table_set(mc->tPrivateKey, key_id, pPrivateKey);
+     * can be used after subsequent reloads.  The table keeps a DER copy;
+     * pPrivateKey frees the key when this function returns. */
+    asn1 = ssl_asn1_table_set(mc->tPrivateKey, key_id, pPrivateKey.get());
 
     if (ppcb_arg.nPassPhraseDialogCur != 0) {
         /* remember mtime of encrypted keys */
@@ -364,15 +391,10 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
     }
 
     /*
-     * Free the private key structure
-     */
-    EVP_PKEY_free(pPrivateKey);
-
-    /*
      * Let the user know when we're successful.
      */
     if ((ppcb_arg.nPassPhraseDialog > 0) &&
-        (ppcb_arg.cpPassPhraseCur != NULL)) {
+        (ppcb_arg.cpPassPhraseCur != nullptr)) {
         if (writetty) {
             apr_file_printf(writetty, "\n"
                             "OK: Pass Phrase Dialog successful.\n");
@@ -384,7 +406,7 @@ apr_status_t ssl_load_encrypted_pkey(server_rec *s, apr_pool_t *p, int idx,
     if (readtty) {
         apr_file_close(readtty);
         apr_file_close(writetty);
-        readtty = writetty = NULL;
+        readtty = writetty = nullptr;
     }
 
     return APR_SUCCESS;
@@ -408,9 +430,9 @@ static apr_status_t ssl_pipe_child_create(apr_pool_t *p, const char *progname)
         char **args;
 
         apr_tokenize_to_argv(progname, &args, p);
-        procnew = (apr_proc_t *)apr_pcalloc(p, sizeof(*procnew));
+        procnew = static_cast<apr_proc_t *>(apr_pcalloc(p, sizeof(*procnew)));
         rc = apr_proc_create(procnew, args[0], (const char * const *)args,
-                             NULL, procattr, p);
+                             nullptr, procattr, p);
         if (rc == APR_SUCCESS) {
             /* XXX: not sure if we aught to...
              * apr_pool_note_subprocess(p, procnew, APR_KILL_AFTER_TIMEOUT);
@@ -423,7 +445,8 @@ static apr_status_t ssl_pipe_child_create(apr_pool_t *p, const char *progname)
     return rc;
 }
 
-static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
+static int pipe_get_passwd_cb(char *buf, int length, const char *prompt,
+                              int verify)
 {
     apr_status_t rc;
     char *p;
@@ -438,12 +461,12 @@ static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
         memset(buf, 0, length);
         return 1;  /* failure */
     }
-    if ((p = strchr(buf, '\n')) != NULL) {
+    if ((p = strchr(buf, '\n')) != nullptr) {
         *p = '\0';
     }
 #ifdef WIN32
     /* XXX: apr_sometest */
-    if ((p = strchr(buf, '\r')) != NULL) {
+    if ((p = strchr(buf, '\r')) != nullptr) {
         *p = '\0';
     }
 #endif
@@ -452,7 +475,7 @@ static int pipe_get_passwd_cb(char *buf, int length, char *prompt, int verify)
 
 int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
 {
-    pphrase_cb_arg_t *ppcb_arg = (pphrase_cb_arg_t *)srv;
+    pphrase_cb_arg_t *ppcb_arg = static_cast<pphrase_cb_arg_t *>(srv);
     SSLSrvConfigRec *sc = mySrvConfig(ppcb_arg->s);
     char *cpp;
     int len = -1;
@@ -464,7 +487,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
      * When remembered pass phrases are available use them...
      */
     if ((cpp = pphrase_array_get(ppcb_arg->aPassPhrase,
-                                 ppcb_arg->nPassPhraseCur)) != NULL) {
+                                 ppcb_arg->nPassPhraseCur)) != nullptr) {
         apr_cpystrn(buf, cpp, bufsize);
         len = strlen(buf);
         return len;
@@ -475,7 +498,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
      */
     if (sc->server->pphrase_dialog_type == SSL_PPTYPE_BUILTIN
           || sc->server->pphrase_dialog_type == SSL_PPTYPE_PIPE) {
-        char *prompt;
+        const char *prompt;
         int i;
 
         if (sc->server->pphrase_dialog_type == SSL_PPTYPE_PIPE) {
@@ -571,7 +594,8 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
      */
     else if (sc->server->pphrase_dialog_type == SSL_PPTYPE_FILTER) {
         const char *cmd = sc->server->pphrase_dialog_path;
-        const char **argv = apr_palloc(ppcb_arg->p, sizeof(char *) * 4);
+        const char **argv = static_cast<const char **>(
+            apr_palloc(ppcb_arg->p, sizeof(char *) * 4));
         const char *idx = ap_strrchr_c(ppcb_arg->key_id, ':') + 1;
         char *result;
         int i;
@@ -593,7 +617,7 @@ int ssl_pphrase_Handle_CB(char *buf, int bufsize, int verify, void *srv)
             /* Four and above: use the integer index */
             argv[2] = apr_pstrdup(ppcb_arg->p, idx);
         }
-        argv[3] = NULL;
+        argv[3] = nullptr;
 
         result = ssl_util_readfilter(ppcb_arg->s, ppcb_arg->p, cmd, argv);
         apr_cpystrn(buf, result, bufsize);
