@@ -1780,7 +1780,8 @@ static apr_status_t ssl_init_ticket_key(server_rec *s,
             || !SSL_CTX_set_tlsext_ticket_keys(mctx->ssl_ctx, buf,
                                                sizeof(buf))) {
             OPENSSL_cleanse(buf, sizeof(buf));
-            ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+            /* No APLOGNO: numbers are assigned upstream, from trunk. */
+            ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s,
                          "Unable to set random TLS session ticket keys");
             ssl_log_ssl_error(SSLLOG_MARK, APLOG_EMERG, s);
             return ssl_die(s);
