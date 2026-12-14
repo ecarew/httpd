@@ -17,8 +17,9 @@ described below, with what has been tested and what has not.
 
 ## 1. AWS-LC support in mod_ssl (branch `tls/aws-lc`)
 
-Four source changes, small and guarded by `OPENSSL_IS_AWSLC` or feature
-macros, so OpenSSL and LibreSSL builds compile as before:
+Six source changes, small and, except `bbf0e052f7`, guarded by
+`OPENSSL_IS_AWSLC` or feature macros, so OpenSSL and LibreSSL builds
+compile as before:
 
 | Commit | Change |
 |---|---|
@@ -26,6 +27,8 @@ macros, so OpenSSL and LibreSSL builds compile as before:
 | `e51c32df4c` "SSLOpenSSLConfCmd Groups/Curves with AWS-LC" | AWS-LC has no `SSL_CONF` API, so mod_ssl drops `SSLOpenSSLConfCmd` and a config that sets the key-exchange groups fails to load. This offers the directive with AWS-LC for the `Groups` and `Curves` commands only, applied with `SSL_CTX_set1_groups_list()`; any other command is a config error |
 | `94ae9902f3` (source part) | `support/ab.c` includes `openssl/applink.c` under MSVC; AWS-LC and BoringSSL do not ship it. Skipped for them, as it already is for LibreSSL |
 | `4e33e70536` "mod_ssl, ab: build without warnings against AWS-LC" | AWS-LC reports `OPENSSL_VERSION_NUMBER` 0x1010107f (1.1.1), so the version checks chose 1.1.1 paths and left seven warnings. The extended BIO callback (`BIO_set_callback_ex`, which AWS-LC has with the OpenSSL 3 meaning of its arguments) is chosen by a feature macro in mod_ssl and `ab`; `cert_time_invalid()` uses `X509_get0_notBefore`/`notAfter`; the stubs `SSL_CTX_set_dh_auto` and `SSL_verify_client_post_handshake` are no longer called (the post-handshake check fails through the same path as before: 403, connection closed). **One behaviour change:** `RAND_egd` is a stub in AWS-LC, so `SSLRandomSeed ... egd:` is now a config error, as with OpenSSL 1.1 and later; before, it was accepted and seeded nothing. Also fixes `ab -v 4` with the extended callback, which printed and dumped the return value (1) as the byte count; that was already wrong with OpenSSL 3 |
+| `bbf0e052f7` "mod_ssl: SSL_*_V_REMAIN crashes the child with AWS-LC" | `ASN1_TIME_diff` is given a variable for the seconds instead of NULL, which AWS-LC does not accept; see below. Not guarded: the call is valid with OpenSSL too |
+| `b9ee5a2a7e` "mod_ssl: share session ticket keys across children with AWS-LC" | With no `SSLSessionTicketKeyFile`, random ticket keys are set in the parent so every child shares them, as with OpenSSL; see below |
 
 **What AWS-LC leaves out by design.** AWS-LC supports TLS 1.0 to 1.3,
 but, like BoringSSL, it does not renegotiate as a server in any version,
@@ -62,6 +65,35 @@ server-side status callback a compatibility interface. Checking client
 certificates against an OCSP responder (`SSLOCSPEnable`) is separate and
 works with AWS-LC, which, unlike BoringSSL, has the OCSP API;
 `t/ssl/ocsp.t` passes.
+
+**Session tickets with AWS-LC need keys from the parent.** Without
+`SSLSessionTicketKeyFile`, OpenSSL makes the ticket keys when the
+`SSL_CTX` is created, in the parent process, so every child can decrypt
+every ticket. AWS-LC's default ticket key is not shared: in a local test
+with the event MPM, a session resumed whenever the second connection
+reached the same child and never when it reached another one (0 of 36),
+while with a key file all 38 cross-child resumptions worked. So with
+AWS-LC, resumption across a prefork or event server depends on which
+child accepts the connection; this showed up as intermittent failures of
+`test_011_verify_depth_resumed` in CI. The fork's fix (`tls/aws-lc`
+`b9ee5a2a7e`): when no key file is configured, mod_ssl built with
+AWS-LC or BoringSSL sets 48 random bytes with
+`SSL_CTX_set_tlsext_ticket_keys` at startup. Every child then shares
+them, as with OpenSSL. This turns off AWS-LC's 48-hour rotation of its
+default key; mod_ssl's keys are not rotated with OpenSSL either. With the
+fix, 60 of 60 cross-child resumptions worked.
+
+**`SSL_CLIENT_V_REMAIN` crashes the child with AWS-LC** (found
+2026-12-14; an upstream 2.4.x bug). `ssl_var_lookup_ssl_cert_remain()`
+calls `ASN1_TIME_diff(&diff, NULL, NULL, tm)`. OpenSSL accepts NULL for
+the seconds, but AWS-LC, like BoringSSL, writes them unconditionally,
+so the child dies with SIGSEGV. `ssl_hook_Fixup` exports
+`SSL_CLIENT_V_REMAIN`, so every request that presents a client
+certificate under `SSLOptions +StdEnvVars` crashes its child. CI did
+not catch it because the tests that cover the variables (`t/ssl/env.t`,
+`varlookup.t`) need renegotiation and are left out of the AWS-LC job.
+The fork's fix (`tls/aws-lc` `bbf0e052f7`) passes a variable
+for the seconds, which is valid with OpenSSL too.
 
 **Warnings with AWS-LC:** none since `4e33e70536` (checked on macOS with
 Homebrew `aws-lc` 5.16.0 and OpenSSL 3.5.10; the perl framework passes
