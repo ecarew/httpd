@@ -1,7 +1,7 @@
 # AWS-LC support and a Unix CMake build for httpd 2.4: summary of a fork
 
-**Last Modified:** 2026-12-11
-**Expires:** 2027-03-11
+**Last Modified:** 2026-12-14
+**Expires:** 2027-03-14
 **Fork:** <https://github.com/ecarew/httpd>, branches based on `2.4.x`,
 last merged at `701c1fa992` (2026-12-08, 2.4.72 development)
 **Status:** nothing has been proposed upstream yet. This summary is to ask
@@ -113,6 +113,12 @@ unchanged.
   (libxml2), the LDAP modules (APR-util with LDAP), mod_session_crypto
   (APR-util with `apr_crypto`), mod_socache_dc and mod_privileges.
   `HTTPD_MODULES_DISABLE` leaves modules out of a selection.
+  As configure does, httpd itself is linked with APR-util's libraries
+  from `apu-1-config --avoid-ldap` (`a853bc247e`); only the LDAP modules
+  get `--ldap-libs`. Before that fix, with an APR-util built
+  `--with-ldap`, httpd linked libldap and through it, on Ubuntu, the
+  system OpenSSL, whose symbols then won over AWS-LC's in mod_ssl. ASan
+  found this as a double free in `SSL_CTX_free` on `tls/ssl-cxx`.
 - **Support programs** (`build/cmake/HttpdSupport.cmake`) build and
   install as `support/Makefile.in` does: `htpasswd`, `htdigest`, `htdbm`,
   `ab` (with the TLS library), `logresolve`, `httxt2dbm`, `htcacheclean`,
