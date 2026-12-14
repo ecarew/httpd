@@ -1765,6 +1765,28 @@ static apr_status_t ssl_init_ticket_key(server_rec *s,
     int res;
 
     if (!ticket_key->file_path) {
+#if defined(OPENSSL_IS_AWSLC) || defined(OPENSSL_IS_BORINGSSL)
+        /* Without configured keys, OpenSSL makes the ticket keys when
+         * the SSL_CTX is created, here in the parent, so every child
+         * shares them.  AWS-LC and BoringSSL make their default key
+         * when the first ticket is issued, in whichever child issues
+         * it, so a ticket from one child cannot be decrypted by another
+         * and resumption fails whenever the client reaches a different
+         * child.  Set random keys now so that all children share them,
+         * as with OpenSSL.  This turns off the library's automatic
+         * rotation of its default key; mod_ssl's keys are not rotated
+         * with OpenSSL either. */
+        if (!RAND_bytes((unsigned char *)buf, sizeof(buf))
+            || !SSL_CTX_set_tlsext_ticket_keys(mctx->ssl_ctx, buf,
+                                               sizeof(buf))) {
+            OPENSSL_cleanse(buf, sizeof(buf));
+            ap_log_error(APLOG_MARK, APLOG_EMERG, 0, s, APLOGNO()
+                         "Unable to set random TLS session ticket keys");
+            ssl_log_ssl_error(SSLLOG_MARK, APLOG_EMERG, s);
+            return ssl_die(s);
+        }
+        OPENSSL_cleanse(buf, sizeof(buf));
+#endif
         return APR_SUCCESS;
     }
 
