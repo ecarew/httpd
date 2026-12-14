@@ -635,7 +635,7 @@ SET(mod_ssl_extra_sources
   modules/ssl/ssl_engine_kernel.c    modules/ssl/ssl_engine_log.c
   modules/ssl/ssl_engine_mutex.c     modules/ssl/ssl_engine_ocsp.cpp
   modules/ssl/ssl_engine_pphrase.cpp  modules/ssl/ssl_engine_rand.c
-  modules/ssl/ssl_engine_vars.c      modules/ssl/ssl_scache.c
+  modules/ssl/ssl_engine_vars.cpp     modules/ssl/ssl_scache.c
   modules/ssl/ssl_util.c             modules/ssl/ssl_util_ocsp.cpp
   modules/ssl/ssl_util_ssl.cpp       modules/ssl/ssl_util_stapling.c
 )
