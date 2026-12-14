@@ -16,34 +16,62 @@
 
 /* This file implements an OCSP client including a toy HTTP/1.0
  * client.  Once httpd depends on a real HTTP client library, most of
- * this can be thrown away. */
+ * this can be thrown away.
+ *
+ * C++, as ssl_util_ssl.cpp: TLS objects are held by bssl::UniquePtr
+ * instead of explicit *_free calls, so this file needs AWS-LC (or
+ * BoringSSL).  The exported functions keep C linkage and their C
+ * signatures; ownership crosses the C boundary with release(). */
 
+/* The C++ and TLS library headers come first, outside the extern "C"
+ * block below: they contain templates, which cannot have C linkage.
+ * Their include guards make the later includes from ssl_private.h
+ * no-ops. */
+#include <utility>
+
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_IS_BORINGSSL)
+#error "ssl_util_ocsp.cpp needs bssl::UniquePtr (AWS-LC or BoringSSL)"
+#endif
+
+#include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/ocsp.h>
+#include <openssl/pem.h>
+#include <openssl/stack.h>
+#include <openssl/x509.h>
+
+extern "C" {
 #include "ssl_private.h"
+}
 
 #ifndef OPENSSL_NO_OCSP
 
 #include "apr_buckets.h"
 #include "apr_uri.h"
 
+namespace {
+
 /* Serialize an OCSP request which will be sent to the responder at
  * given URI to a memory BIO object, which is returned. */
-static BIO *serialize_request(OCSP_REQUEST *req, const apr_uri_t *uri,
-                              const apr_uri_t *proxy_uri)
+bssl::UniquePtr<BIO> serialize_request(OCSP_REQUEST *req, const apr_uri_t *uri,
+                                       const apr_uri_t *proxy_uri)
 {
-    BIO *bio;
-    int len;
+    int len = i2d_OCSP_REQUEST(req, nullptr);
 
-    len = i2d_OCSP_REQUEST(req, NULL);
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+    if (!bio) {
+        return nullptr;
+    }
 
-    bio = BIO_new(BIO_s_mem());
-
-    BIO_printf(bio, "POST ");
+    BIO_printf(bio.get(), "POST ");
     /* Use full URL instead of URI in case of a request through a proxy */
     if (proxy_uri) {
-        BIO_printf(bio, "http://%s:%d",
+        BIO_printf(bio.get(), "http://%s:%d",
                    uri->hostname, uri->port);
     }
-    BIO_printf(bio, "%s%s%s HTTP/1.0\r\n"
+    BIO_printf(bio.get(), "%s%s%s HTTP/1.0\r\n"
                "Host: %s:%d\r\n"
                "Content-Type: application/ocsp-request\r\n"
                "Connection: close\r\n"
@@ -53,9 +81,8 @@ static BIO *serialize_request(OCSP_REQUEST *req, const apr_uri_t *uri,
                uri->query ? "?" : "", uri->query ? uri->query : "",
                uri->hostname, uri->port, len);
 
-    if (i2d_OCSP_REQUEST_bio(bio, req) != 1) {
-        BIO_free(bio);
-        return NULL;
+    if (i2d_OCSP_REQUEST_bio(bio.get(), req) != 1) {
+        return nullptr;
     }
 
     return bio;
@@ -64,10 +91,10 @@ static BIO *serialize_request(OCSP_REQUEST *req, const apr_uri_t *uri,
 /* Send the OCSP request serialized into BIO 'request' to the
  * responder at given server given by URI.  Returns socket object or
  * NULL on error. */
-static apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
-                                  apr_interval_time_t timeout,
-                                  conn_rec *c, apr_pool_t *p,
-                                  const apr_uri_t *proxy_uri)
+apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
+                           apr_interval_time_t timeout,
+                           conn_rec *c, apr_pool_t *p,
+                           const apr_uri_t *proxy_uri)
 {
     apr_status_t rv;
     apr_sockaddr_t *sa;
@@ -90,7 +117,7 @@ static apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
                       "could not resolve address of %s %s",
                       proxy_uri ? "proxy" : "OCSP responder",
                       next_hop_uri->hostinfo);
-        return NULL;
+        return nullptr;
     }
 
     /* establish a connection to the OCSP responder */
@@ -113,12 +140,12 @@ static apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
         }
     }
 
-    if (sa == NULL) {
+    if (sa == nullptr) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01974)
                       "could not connect to %s '%s'",
                       proxy_uri ? "proxy" : "OCSP responder",
                       next_hop_uri->hostinfo);
-        return NULL;
+        return nullptr;
     }
 
     /* send the request and get a response */
@@ -142,7 +169,7 @@ static apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01976)
                           "failed to send request to OCSP responder '%s'",
                           uri->hostinfo);
-            return NULL;
+            return nullptr;
         }
     }
 
@@ -151,8 +178,8 @@ static apr_socket_t *send_request(BIO *request, const apr_uri_t *uri,
 
 /* Return a pool-allocated NUL-terminated line, with CRLF stripped,
  * read from brigade 'bbin' using 'bbout' as temporary storage. */
-static char *get_line(apr_bucket_brigade *bbout, apr_bucket_brigade *bbin,
-                      conn_rec *c, apr_pool_t *p)
+char *get_line(apr_bucket_brigade *bbout, apr_bucket_brigade *bbin,
+               conn_rec *c, apr_pool_t *p)
 {
     apr_status_t rv;
     apr_size_t len;
@@ -164,26 +191,26 @@ static char *get_line(apr_bucket_brigade *bbout, apr_bucket_brigade *bbin,
     if (rv) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01977)
                       "failed reading line from OCSP server");
-        return NULL;
+        return nullptr;
     }
 
     rv = apr_brigade_pflatten(bbout, &line, &len, p);
     if (rv) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01978)
                       "failed reading line from OCSP server");
-        return NULL;
+        return nullptr;
     }
 
     if (len == 0) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(02321)
                       "empty response from OCSP server");
-        return NULL;
+        return nullptr;
     }
 
     if (line[len-1] != APR_ASCII_LF) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01979)
                       "response header line too long from OCSP server");
-        return NULL;
+        return nullptr;
     }
 
     line[len-1] = '\0';
@@ -201,8 +228,8 @@ static char *get_line(apr_bucket_brigade *bbout, apr_bucket_brigade *bbin,
 /* Read the OCSP response from the socket 'sd', using temporary memory
  * BIO 'bio', and return the decoded OCSP response object, or NULL on
  * error. */
-static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
-                                    apr_pool_t *p)
+OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
+                             apr_pool_t *p)
 {
     apr_bucket_brigade *bb, *tmpbb;
     OCSP_RESPONSE *response;
@@ -218,19 +245,19 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
 
     line = get_line(tmpbb, bb, c, p);
     if (!line || strncmp(line, "HTTP/", 5)
-        || (line = ap_strchr(line, ' ')) == NULL
+        || (line = ap_strchr(line, ' ')) == nullptr
         || (code = apr_atoi64(++line)) < 200 || code > 299) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c, APLOGNO(01980)
                       "bad response from OCSP server: %s",
                       line ? line : "(none)");
-        return NULL;
+        return nullptr;
     }
 
     /* Read till end of headers; don't have to even bother parsing the
      * Content-Length since the server is obliged to close the
      * connection after the response anyway for HTTP/1.0. */
     count = 0;
-    while ((line = get_line(tmpbb, bb, c, p)) != NULL && line[0]
+    while ((line = get_line(tmpbb, bb, c, p)) != nullptr && line[0]
            && ++count < MAX_HEADERS) {
         ap_log_cerror(APLOG_MARK, APLOG_DEBUG, 0, c, APLOGNO(01981)
                       "OCSP response header: %s", line);
@@ -240,12 +267,12 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c, APLOGNO(01982)
                       "could not read response headers from OCSP server, "
                       "exceeded maximum count (%u)", MAX_HEADERS);
-        return NULL;
+        return nullptr;
     }
     else if (!line) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c, APLOGNO(01983)
                       "could not read response header from OCSP server");
-        return NULL;
+        return nullptr;
     }
 
     /* Read the response body into the memory BIO. */
@@ -265,7 +292,7 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
         if (rv != APR_SUCCESS) {
             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01985)
                           "error reading response from OCSP server");
-            return NULL;
+            return nullptr;
         }
         if (len == 0) {
             /* Ignore zero-length buckets (possible side-effect of
@@ -278,7 +305,7 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
             ap_log_cerror(APLOG_MARK, APLOG_ERR, rv, c, APLOGNO(01986)
                           "OCSP response size exceeds %u byte limit",
                           MAX_CONTENT);
-            return NULL;
+            return nullptr;
         }
         ap_log_cerror(APLOG_MARK, APLOG_DEBUG, 0, c, APLOGNO(01987)
                       "OCSP response: got %" APR_SIZE_T_FMT
@@ -293,8 +320,8 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
 
     /* Finally decode the OCSP response from what's stored in the
      * bio. */
-    response = d2i_OCSP_RESPONSE_bio(bio, NULL);
-    if (response == NULL) {
+    response = d2i_OCSP_RESPONSE_bio(bio, nullptr);
+    if (response == nullptr) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c, APLOGNO(01988)
                       "failed to decode OCSP response data");
         ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, mySrvFromConn(c));
@@ -303,39 +330,74 @@ static OCSP_RESPONSE *read_response(apr_socket_t *sd, BIO *bio, conn_rec *c,
     return response;
 }
 
+/*
+ * Read a file that contains certificates in PEM format and
+ * return as a STACK.
+ */
+bssl::UniquePtr<STACK_OF(X509)> modssl_read_ocsp_certificates(const char *file)
+{
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_file()));
+    if (!bio)
+        return nullptr;
+    if (BIO_read_filename(bio.get(), file) <= 0)
+        return nullptr;
+
+    /* create new extra chain by loading the certs */
+    bssl::UniquePtr<STACK_OF(X509)> other_certs;
+    ERR_clear_error();
+    while (bssl::UniquePtr<X509> x509{
+               PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr)}) {
+        if (!other_certs) {
+            other_certs.reset(sk_X509_new_null());
+            if (!other_certs)
+                return nullptr;
+        }
+        /* The stack takes ownership on success; on failure x509 is
+         * freed here. */
+        if (!bssl::PushToStack(other_certs.get(), std::move(x509)))
+            return nullptr;
+    }
+    /* Make sure that only the error is just an EOF */
+    unsigned long err;
+    if ((err = ERR_peek_error()) > 0) {
+        if (!(   ERR_GET_LIB(err) == ERR_LIB_PEM
+              && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
+            return nullptr;
+        }
+        while (ERR_get_error() > 0) ;
+    }
+    return other_certs;
+}
+
+} // namespace
+
 OCSP_RESPONSE *modssl_dispatch_ocsp_request(const apr_uri_t *uri,
                                             apr_interval_time_t timeout,
                                             OCSP_REQUEST *request,
                                             conn_rec *c, apr_pool_t *p)
 {
-    OCSP_RESPONSE *response = NULL;
-    apr_socket_t *sd;
-    BIO *bio;
-    const apr_uri_t *proxy_uri;
+    const apr_uri_t *proxy_uri = (mySrvConfigFromConn(c))->server->proxy_uri;
 
-    proxy_uri = (mySrvConfigFromConn(c))->server->proxy_uri;
-    bio = serialize_request(request, uri, proxy_uri);
-    if (bio == NULL) {
+    bssl::UniquePtr<BIO> bio = serialize_request(request, uri, proxy_uri);
+    if (!bio) {
         ap_log_cerror(APLOG_MARK, APLOG_ERR, 0, c, APLOGNO(01989)
                       "could not serialize OCSP request");
         ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, mySrvFromConn(c));
-        return NULL;
+        return nullptr;
     }
 
-    sd = send_request(bio, uri, timeout, c, p, proxy_uri);
-    if (sd == NULL) {
+    apr_socket_t *sd = send_request(bio.get(), uri, timeout, c, p, proxy_uri);
+    if (sd == nullptr) {
         /* Errors already logged. */
-        BIO_free(bio);
-        return NULL;
+        return nullptr;
     }
 
     /* Clear the BIO contents, ready for the response. */
-    (void)BIO_reset(bio);
+    (void)BIO_reset(bio.get());
 
-    response = read_response(sd, bio, c, p);
+    OCSP_RESPONSE *response = read_response(sd, bio.get(), c, p);
 
     apr_socket_close(sd);
-    BIO_free(bio);
 
     return response;
 }
@@ -345,58 +407,6 @@ OCSP_RESPONSE *modssl_dispatch_ocsp_request(const apr_uri_t *uri,
 **  OCSP other certificate support
 **  _________________________________________________________________
 */
-
-/*
- * Read a file that contains certificates in PEM format and
- * return as a STACK.
- */
-
-static STACK_OF(X509) *modssl_read_ocsp_certificates(const char *file)
-{
-    BIO *bio;
-    X509 *x509;
-    unsigned long err;
-    STACK_OF(X509) *other_certs = NULL;
-
-    if ((bio = BIO_new(BIO_s_file())) == NULL)
-        return NULL;
-    if (BIO_read_filename(bio, file) <= 0) {
-        BIO_free(bio);
-        return NULL;
-    }
-
-    /* create new extra chain by loading the certs */
-    ERR_clear_error();
-    while ((x509 = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
-        if (!other_certs) {
-                other_certs = sk_X509_new_null();
-                if (!other_certs) {
-                        X509_free(x509);
-                        BIO_free(bio);
-                        return NULL;
-                }
-        }
-                
-        if (!sk_X509_push(other_certs, x509)) {
-            X509_free(x509);
-            sk_X509_pop_free(other_certs, X509_free);
-            BIO_free(bio);
-            return NULL;
-        }
-    }
-    /* Make sure that only the error is just an EOF */
-    if ((err = ERR_peek_error()) > 0) {
-        if (!(   ERR_GET_LIB(err) == ERR_LIB_PEM
-              && ERR_GET_REASON(err) == PEM_R_NO_START_LINE)) {
-            BIO_free(bio);
-            sk_X509_pop_free(other_certs, X509_free);
-            return NULL;
-        }
-        while (ERR_get_error() > 0) ;
-    }
-    BIO_free(bio);
-    return other_certs;
-}
 
 void ssl_init_ocsp_certificates(server_rec *s, modssl_ctx_t *mctx)
 {
@@ -411,7 +421,9 @@ void ssl_init_ocsp_certificates(server_rec *s, modssl_ctx_t *mctx)
     ap_log_error(APLOG_MARK, APLOG_DEBUG, 0, s,
                  "Configuring Trusted OCSP certificates");
 
-    mctx->ocsp_certs = modssl_read_ocsp_certificates(mctx->ocsp_certs_file);
+    /* mctx owns the stack from here; ssl_init_ModuleKill frees it. */
+    mctx->ocsp_certs =
+        modssl_read_ocsp_certificates(mctx->ocsp_certs_file).release();
 
     if (!mctx->ocsp_certs) {
         ap_log_error(APLOG_MARK, APLOG_ERR, 0, s,
