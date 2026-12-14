@@ -58,18 +58,11 @@ extern "C" {
 #include "mod_ssl.h"
 #include "util_md5.h"
 #include "scoreboard.h"
+#include "ssl_cxx.h"
 
 namespace {
 
-/* Replace the connection's reference to the client certificate, which
- * the connection owns (ssl_engine_io.c drops it when the connection
- * closes), and forget the DN computed from the old one. */
-void set_client_cert(SSLConnRec *sslconn, bssl::UniquePtr<X509> cert)
-{
-    bssl::UniquePtr<X509> old(sslconn->client_cert);
-    sslconn->client_cert = cert.release();
-    sslconn->client_dn = nullptr;
-}
+using modssl::set_client_cert;
 
 /* ssl_var_lookup() takes char * for its C signature but never writes
  * to the name, so a string literal can be passed through it. */

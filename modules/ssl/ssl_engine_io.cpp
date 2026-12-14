@@ -20,16 +20,42 @@
  * | | | | | | (_) | (_| |   \__ \__ \ |
  * |_| |_| |_|\___/ \__,_|___|___/___/_|
  *                      |_____|
- *  ssl_engine_io.c
+ *  ssl_engine_io.cpp
  *  I/O Functions
  */
                              /* ``MY HACK: This universe.
                                   Just one little problem:
                                   core keeps dumping.''
                                             -- Unknown    */
-#include "ssl_private.h"
 
+/* C++, as ssl_util_ssl.cpp: TLS objects are held by bssl::UniquePtr
+ * instead of explicit *_free calls, so this file needs AWS-LC (or
+ * BoringSSL).  The exported functions keep C linkage and their C
+ * signatures.  The SSL * itself stays a raw pointer: the connection
+ * owns it, and when it is freed depends on the pool cleanup below. */
+
+/* The TLS library headers come first, outside the extern "C" block
+ * below: they contain templates, which cannot have C linkage.  Their
+ * include guards make the later includes from ssl_private.h no-ops. */
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_IS_BORINGSSL)
+#error "ssl_engine_io.cpp needs bssl::UniquePtr (AWS-LC or BoringSSL)"
+#endif
+
+#include <openssl/bio.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+
+#include <utility>
+
+extern "C" {
+#include "ssl_private.h"
+}
 #include "apr_date.h"
+#include "ssl_cxx.h"
+
+using modssl::set_client_cert;
 
 APR_IMPLEMENT_OPTIONAL_HOOK_RUN_ALL(ssl, SSL, int, proxy_post_handshake,
                                     (conn_rec *c,SSL *ssl),
@@ -120,7 +146,7 @@ typedef struct {
 static bio_filter_out_ctx_t *bio_filter_out_ctx_new(ssl_filter_ctx_t *filter_ctx,
                                                     conn_rec *c)
 {
-    bio_filter_out_ctx_t *outctx = apr_palloc(c->pool, sizeof(*outctx));
+    bio_filter_out_ctx_t *outctx = static_cast<bio_filter_out_ctx_t *>(apr_palloc(c->pool, sizeof(*outctx)));
 
     outctx->filter_ctx = filter_ctx;
     outctx->c = c;
@@ -173,14 +199,14 @@ static int bio_filter_create(BIO *bio)
      */
     bio->num = -1;
 #endif
-    BIO_set_data(bio, NULL);
+    BIO_set_data(bio, nullptr);
 
     return 1;
 }
 
 static int bio_filter_destroy(BIO *bio)
 {
-    if (bio == NULL) {
+    if (bio == nullptr) {
         return 0;
     }
 
@@ -361,7 +387,7 @@ static int char_buffer_read(char_buffer_t *buffer, char *in, int inl)
         /* swallow remainder of the buffer */
         memmove(in, buffer->value, buffer->length);
         inl = buffer->length;
-        buffer->value = NULL;
+        buffer->value = nullptr;
         buffer->length = 0;
     }
 
@@ -520,7 +546,7 @@ static int bio_filter_in_read(BIO *bio, char *in, int inlen)
         if (inctx->rc != APR_SUCCESS) {
             /* Unexpected errors discard the brigade */
             apr_brigade_cleanup(inctx->bb);
-            inctx->bb = NULL;
+            inctx->bb = nullptr;
             return -1;
         }
     }
@@ -541,7 +567,7 @@ static int bio_filter_in_read(BIO *bio, char *in, int inlen)
      * Subsequent calls will return APR_EOF.
      */
     apr_brigade_cleanup(inctx->bb);
-    inctx->bb = NULL;
+    inctx->bb = nullptr;
 
     if (APR_STATUS_IS_EOF(inctx->rc) && inl) {
         /* Provide the results of this read pass,
@@ -609,7 +635,7 @@ static BIO_METHOD bio_filter_out_method = {
     bio_filter_out_ctrl,
     bio_filter_create,
     bio_filter_destroy,
-    NULL
+    nullptr
 };
 
 static BIO_METHOD bio_filter_in_method = {
@@ -622,13 +648,13 @@ static BIO_METHOD bio_filter_in_method = {
     bio_filter_in_ctrl,         /* ctrl is called for EOF check */
     bio_filter_create,
     bio_filter_destroy,
-    NULL
+    nullptr
 };
 
 #else
 
-static BIO_METHOD *bio_filter_out_method = NULL;
-static BIO_METHOD *bio_filter_in_method = NULL;
+static BIO_METHOD *bio_filter_out_method = nullptr;
+static BIO_METHOD *bio_filter_in_method = nullptr;
 
 void init_bio_methods(void)
 {
@@ -842,7 +868,7 @@ static apr_status_t ssl_io_input_getline(bio_filter_in_ctx_t *inctx,
                                          char *buf,
                                          apr_size_t *len)
 {
-    const char *pos = NULL;
+    const char *pos = nullptr;
     apr_status_t status;
     apr_size_t tmplen = *len, buflen = *len, offset = 0;
 
@@ -867,7 +893,7 @@ static apr_status_t ssl_io_input_getline(bio_filter_in_ctx_t *inctx,
 
         *len += tmplen;
 
-        if ((pos = memchr(buf, APR_ASCII_LF, *len))) {
+        if ((pos = static_cast<const char *>(memchr(buf, APR_ASCII_LF, *len)))) {
             break;
         }
 
@@ -897,17 +923,17 @@ static apr_status_t ssl_filter_write(ap_filter_t *f,
                                      const char *data,
                                      apr_size_t len)
 {
-    ssl_filter_ctx_t *filter_ctx = f->ctx;
+    ssl_filter_ctx_t *filter_ctx = static_cast<ssl_filter_ctx_t *>(f->ctx);
     bio_filter_out_ctx_t *outctx;
     int res;
 
     /* write SSL */
-    if (filter_ctx->pssl == NULL) {
+    if (filter_ctx->pssl == nullptr) {
         return APR_EGENERAL;
     }
 
     ap_log_cerror(APLOG_MARK, APLOG_TRACE6, 0, f->c,
-                  "ssl_filter_write: %"APR_SIZE_T_FMT" bytes", len);
+                  "ssl_filter_write: %" APR_SIZE_T_FMT " bytes", len);
 
     /* We rely on SSL_get_error() after the write, which requires an empty error
      * queue before the write in order to work properly.
@@ -964,7 +990,7 @@ static apr_status_t ssl_filter_write(ap_filter_t *f,
     }
     else if ((apr_size_t)res != len) {
         conn_rec *c = f->c;
-        char *reason = "reason unknown";
+        const char *reason = "reason unknown";
 
         /* XXX: probably a better way to determine this */
         if (SSL_total_renegotiations(filter_ctx->pssl)) {
@@ -1008,9 +1034,9 @@ static void ssl_io_filter_disable(SSLConnRec *sslconn,
                                   bio_filter_in_ctx_t *inctx)
 {
     SSL_free(inctx->ssl);
-    sslconn->ssl = NULL;
-    inctx->ssl = NULL;
-    inctx->filter_ctx->pssl = NULL;
+    sslconn->ssl = nullptr;
+    inctx->ssl = nullptr;
+    inctx->filter_ctx->pssl = nullptr;
 }
 
 static apr_status_t ssl_io_filter_error(bio_filter_in_ctx_t *inctx,
@@ -1034,10 +1060,10 @@ static apr_status_t ssl_io_filter_error(bio_filter_in_ctx_t *inctx,
             ssl_io_filter_disable(sslconn, inctx);
             f->c->keepalive = AP_CONN_CLOSE;
             if (is_init) {
-                sslconn->non_ssl_request = NON_SSL_SEND_REQLINE;
+                sslconn->non_ssl_request = SSLConnRec::NON_SSL_SEND_REQLINE;
                 return APR_EGENERAL;
             }
-            sslconn->non_ssl_request = NON_SSL_SEND_HDR_SEP;
+            sslconn->non_ssl_request = SSLConnRec::NON_SSL_SEND_HDR_SEP;
 
             /* fake the request line */
             bucket = HTTP_ON_HTTPS_PORT_BUCKET(f->c->bucket_alloc);
@@ -1181,14 +1207,11 @@ static void ssl_filter_io_shutdown(ssl_filter_ctx_t *filter_ctx,
      * (proxy) connection there are no such worker threads, and connection
      * reuse in ssl_hook_ssl_bind_outgoing() keys off sslconn->ssl, so free
      * immediately there as before. */
-    filter_ctx->pssl = NULL; /* so filters know we've been shutdown */
+    filter_ctx->pssl = nullptr; /* so filters know we've been shutdown */
     if (c->outgoing) {
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-            sslconn->client_cert = NULL;
-        }
+        set_client_cert(sslconn, nullptr);
         SSL_free(ssl);
-        sslconn->ssl = NULL;
+        sslconn->ssl = nullptr;
     }
 
     if (abortive) {
@@ -1199,26 +1222,23 @@ static void ssl_filter_io_shutdown(ssl_filter_ctx_t *filter_ctx,
 
 static apr_status_t ssl_io_filter_cleanup(void *data)
 {
-    ssl_filter_ctx_t *filter_ctx = data;
+    ssl_filter_ctx_t *filter_ctx = static_cast<ssl_filter_ctx_t *>(data);
     SSLConnRec *sslconn = filter_ctx->config;
 
     if (filter_ctx->pssl) {
         /* No shutdown happened on this connection; free the live SSL *.
          * (sslconn->ssl == filter_ctx->pssl here.) */
         SSL_free(filter_ctx->pssl);
-        sslconn->ssl = filter_ctx->pssl = NULL;
+        sslconn->ssl = filter_ctx->pssl = nullptr;
     }
     else if (sslconn && sslconn->ssl) {
         /* An incoming connection was shut down with the SSL * deferred to
          * here (see ssl_filter_io_shutdown).  Now that the connection pool,
          * and hence any HTTP/2 worker threads using it, are gone, free the
          * SSL * and the peer certificate. */
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-            sslconn->client_cert = NULL;
-        }
+        set_client_cert(sslconn, nullptr);
         SSL_free(sslconn->ssl);
-        sslconn->ssl = NULL;
+        sslconn->ssl = nullptr;
     }
 
     return APR_SUCCESS;
@@ -1229,7 +1249,7 @@ static apr_status_t ssl_io_filter_cleanup(void *data)
 static int cert_time_invalid(const X509 *cert)
 {
 #if OPENSSL_VERSION_NUMBER >= 0x40000000L
-    return X509_check_certificate_times(NULL, cert, NULL) != 1;
+    return X509_check_certificate_times(nullptr, cert, nullptr) != 1;
 #else
     return X509_cmp_current_time(X509_get0_notBefore(cert)) >= 0
         || X509_cmp_current_time(X509_get0_notAfter(cert)) <= 0;
@@ -1251,7 +1271,6 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
     conn_rec *c         = (conn_rec *)SSL_get_app_data(filter_ctx->pssl);
     SSLConnRec *sslconn = myConnConfig(c);
     SSLSrvConfigRec *sc;
-    X509 *cert;
     int n;
     int ssl_err;
     long verify_result;
@@ -1267,7 +1286,7 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
         apr_ipsubnet_t *ip;
 #ifdef HAVE_TLS_ALPN
         const char *alpn_note;
-        apr_array_header_t *alpn_proposed = NULL;
+        apr_array_header_t *alpn_proposed = nullptr;
         int alpn_empty_ok = 1;
 #endif
 #endif
@@ -1294,7 +1313,7 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
              */
             alpn_proposed = apr_array_make(c->pool, 3, sizeof(const char*));
             alpn_empty_ok = 0;
-            s = protos = apr_pcalloc(c->pool, strlen(alpn_note)+1);
+            s = protos = static_cast<char *>(apr_pcalloc(c->pool, strlen(alpn_note)+1));
             p = apr_pstrdup(c->pool, alpn_note);
             while ((p = apr_strtok(p, ", ", &last))) {
                 len = last - p - (*last? 1 : 0); 
@@ -1314,7 +1333,7 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
                 while (len--) {
                     *s++ = *p++;
                 }
-                p = NULL;
+                p = nullptr;
             }
             ap_log_cerror(APLOG_MARK, APLOG_TRACE1, 0, c, 
                           "setting alpn protos from '%s', protolen=%d", 
@@ -1341,7 +1360,7 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
 #ifndef OPENSSL_NO_SSL3
             dc->proxy->protocol != SSL_PROTOCOL_SSLV3 &&
 #endif
-            apr_ipsubnet_create(&ip, hostname_note, NULL,
+            apr_ipsubnet_create(&ip, hostname_note, nullptr,
                                 c->pool) != APR_SUCCESS) {
             if (SSL_set_tlsext_host_name(filter_ctx->pssl, hostname_note)) {
                 ap_log_cerror(APLOG_MARK, APLOG_TRACE3, 0, c,
@@ -1366,10 +1385,10 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
             return MODSSL_ERROR_BAD_GATEWAY;
         }
 
-        cert = SSL_get_peer_certificate(filter_ctx->pssl);
+        bssl::UniquePtr<X509> cert(SSL_get_peer_certificate(filter_ctx->pssl));
 
         if (dc->proxy->ssl_check_peer_expire != FALSE) {
-            if (!cert || cert_time_invalid(cert)) {
+            if (!cert || cert_time_invalid(cert.get())) {
                 proxy_ssl_check_peer_ok = FALSE;
                 ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c, APLOGNO(02004)
                               "SSL Proxy: Peer certificate is expired");
@@ -1380,7 +1399,7 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
              (dc->proxy->ssl_check_peer_name == TRUE)) &&
             hostname_note) {
             if (!cert
-                || modssl_X509_match_name(c->pool, cert, hostname_note,
+                || modssl_X509_match_name(c->pool, cert.get(), hostname_note,
                                           TRUE, server) == FALSE) {
                 proxy_ssl_check_peer_ok = FALSE;
                 ap_log_cerror(APLOG_MARK, APLOG_INFO, 0, c, APLOGNO(02411)
@@ -1393,8 +1412,9 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
             const char *hostname;
             int match = 0;
 
-            hostname = ssl_var_lookup(NULL, server, c, NULL,
-                                      "SSL_CLIENT_S_DN_CN");
+            /* ssl_var_lookup() takes char * but never writes to it. */
+            hostname = ssl_var_lookup(nullptr, server, c, nullptr,
+                                      const_cast<char *>("SSL_CLIENT_S_DN_CN"));
 
             /* Do string match or simplest wildcard match if that
              * fails. */
@@ -1463,9 +1483,6 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
             post_handshake_rc = ssl_run_proxy_post_handshake(c, filter_ctx->pssl);
         }
 
-        if (cert) {
-            X509_free(cert);
-        }
 
         if (proxy_ssl_check_peer_ok != TRUE
             || (post_handshake_rc != OK && post_handshake_rc != DECLINED)) {
@@ -1601,12 +1618,9 @@ static apr_status_t ssl_io_filter_handshake(ssl_filter_ctx_t *filter_ctx)
     /*
      * Remember the peer certificate's DN
      */
-    if ((cert = SSL_get_peer_certificate(filter_ctx->pssl))) {
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-        }
-        sslconn->client_cert = cert;
-        sslconn->client_dn = NULL;
+    if (bssl::UniquePtr<X509> cert(SSL_get_peer_certificate(filter_ctx->pssl));
+        cert) {
+        set_client_cert(sslconn, std::move(cert));
     }
 
     /*
@@ -1633,7 +1647,7 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
                                         apr_off_t readbytes)
 {
     apr_status_t status;
-    bio_filter_in_ctx_t *inctx = f->ctx;
+    bio_filter_in_ctx_t *inctx = static_cast<bio_filter_in_ctx_t *>(f->ctx);
     const char *start = inctx->buffer; /* start of block to return */
     apr_size_t len = sizeof(inctx->buffer); /* length of block to return */
     int is_init = (mode == AP_MODE_INIT);
@@ -1651,19 +1665,19 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
 
     if (!inctx->ssl) {
         SSLConnRec *sslconn = myConnConfig(f->c);
-        if (sslconn->non_ssl_request == NON_SSL_SEND_REQLINE) {
+        if (sslconn->non_ssl_request == SSLConnRec::NON_SSL_SEND_REQLINE) {
             bucket = HTTP_ON_HTTPS_PORT_BUCKET(f->c->bucket_alloc);
             APR_BRIGADE_INSERT_TAIL(bb, bucket);
             if (mode != AP_MODE_SPECULATIVE) {
-                sslconn->non_ssl_request = NON_SSL_SEND_HDR_SEP;
+                sslconn->non_ssl_request = SSLConnRec::NON_SSL_SEND_HDR_SEP;
             }
             return APR_SUCCESS;
         }
-        if (sslconn->non_ssl_request == NON_SSL_SEND_HDR_SEP) {
+        if (sslconn->non_ssl_request == SSLConnRec::NON_SSL_SEND_HDR_SEP) {
             bucket = apr_bucket_immortal_create(CRLF, 2, f->c->bucket_alloc);
             APR_BRIGADE_INSERT_TAIL(bb, bucket);
             if (mode != AP_MODE_SPECULATIVE) {
-                sslconn->non_ssl_request = NON_SSL_SET_ERROR_MSG;
+                sslconn->non_ssl_request = SSLConnRec::NON_SSL_SET_ERROR_MSG;
             }
             return APR_SUCCESS;
         }
@@ -1711,8 +1725,9 @@ static apr_status_t ssl_io_filter_input(ap_filter_t *f,
          * invoking ssl_io_input_getline will mean the entire buffer
          * is copied once (unnecessarily) for each GETLINE call. */
         if (inctx->cbuf.length
-            && (pos = memchr(inctx->cbuf.value, APR_ASCII_LF,
-                             inctx->cbuf.length)) != NULL) {
+            && (pos = static_cast<const char *>(
+                   memchr(inctx->cbuf.value, APR_ASCII_LF,
+                             inctx->cbuf.length))) != nullptr) {
             start = inctx->cbuf.value;
             len = 1 + pos - start; /* +1 to include LF */
             /* Buffer contents now consumed. */
@@ -1790,7 +1805,7 @@ static apr_status_t ssl_io_filter_coalesce(ap_filter_t *f,
 {
     apr_bucket *e, *upto;
     apr_size_t bytes = 0;
-    struct coalesce_ctx *ctx = f->ctx;
+    struct coalesce_ctx *ctx = static_cast<struct coalesce_ctx *>(f->ctx);
     apr_size_t buffered = ctx ? ctx->bytes : 0; /* space used on entry */
     unsigned count = 0;
 
@@ -1909,7 +1924,8 @@ static apr_status_t ssl_io_filter_coalesce(ap_filter_t *f,
         /* If coalescing some bytes, ensure a context has been
          * created. */
         if (!ctx) {
-            f->ctx = ctx = apr_palloc(f->c->pool, sizeof *ctx);
+            f->ctx = ctx = static_cast<struct coalesce_ctx *>(
+                apr_palloc(f->c->pool, sizeof *ctx));
             ctx->bytes = 0;
         }
 
@@ -1991,7 +2007,7 @@ static apr_status_t ssl_io_filter_output(ap_filter_t *f,
                                          apr_bucket_brigade *bb)
 {
     apr_status_t status = APR_SUCCESS;
-    ssl_filter_ctx_t *filter_ctx = f->ctx;
+    ssl_filter_ctx_t *filter_ctx = static_cast<ssl_filter_ctx_t *>(f->ctx);
     bio_filter_in_ctx_t *inctx;
     bio_filter_out_ctx_t *outctx;
     apr_read_type_e rblock = APR_NONBLOCK_READ;
@@ -2091,7 +2107,7 @@ int ssl_io_buffer_fill(request_rec *r, apr_size_t maxlen)
     /* Create the context which will be passed to the input filter;
      * containing a setaside pool and a brigade which constrain the
      * lifetime of the buffered data. */
-    ctx = apr_palloc(r->pool, sizeof *ctx);
+    ctx = static_cast<struct modssl_buffer_ctx *>(apr_palloc(r->pool, sizeof *ctx));
     ctx->bb = apr_brigade_create(r->pool, c->bucket_alloc);
 
     /* ... and a temporary brigade. */
@@ -2190,7 +2206,7 @@ static apr_status_t ssl_io_filter_buffer(ap_filter_t *f,
                                          apr_read_type_e block,
                                          apr_off_t bytes)
 {
-    struct modssl_buffer_ctx *ctx = f->ctx;
+    struct modssl_buffer_ctx *ctx = static_cast<struct modssl_buffer_ctx *>(f->ctx);
     apr_status_t rv;
     apr_bucket *e, *d;
 
@@ -2284,7 +2300,7 @@ static void ssl_io_input_add_filter(ssl_filter_ctx_t *filter_ctx, conn_rec *c,
 {
     bio_filter_in_ctx_t *inctx;
 
-    inctx = apr_palloc(c->pool, sizeof(*inctx));
+    inctx = static_cast<bio_filter_in_ctx_t *>(apr_palloc(c->pool, sizeof(*inctx)));
 
     filter_ctx->pInputFilter = ap_add_input_filter(ssl_io_filter, inctx, r, c);
 
@@ -2314,11 +2330,11 @@ void ssl_io_filter_init(conn_rec *c, request_rec *r, SSL *ssl)
 {
     ssl_filter_ctx_t *filter_ctx;
 
-    filter_ctx = apr_palloc(c->pool, sizeof(ssl_filter_ctx_t));
+    filter_ctx = static_cast<ssl_filter_ctx_t *>(apr_palloc(c->pool, sizeof(ssl_filter_ctx_t)));
 
     filter_ctx->config          = myConnConfig(c);
 
-    ap_add_output_filter(ssl_io_coalesce, NULL, r, c);
+    ap_add_output_filter(ssl_io_coalesce, nullptr, r, c);
 
     filter_ctx->pOutputFilter   = ap_add_output_filter(ssl_io_filter,
                                                        filter_ctx, r, c);
@@ -2352,11 +2368,15 @@ void ssl_io_filter_init(conn_rec *c, request_rec *r, SSL *ssl)
 
 void ssl_io_filter_register(apr_pool_t *p)
 {
-    ap_register_input_filter  (ssl_io_filter, ssl_io_filter_input,  NULL, AP_FTYPE_CONNECTION + 5);
-    ap_register_output_filter (ssl_io_coalesce, ssl_io_filter_coalesce, NULL, AP_FTYPE_CONNECTION + 4);
-    ap_register_output_filter (ssl_io_filter, ssl_io_filter_output, NULL, AP_FTYPE_CONNECTION + 5);
+    ap_register_input_filter  (ssl_io_filter, ssl_io_filter_input,  nullptr,
+                              static_cast<ap_filter_type>(AP_FTYPE_CONNECTION + 5));
+    ap_register_output_filter (ssl_io_coalesce, ssl_io_filter_coalesce, nullptr,
+                              static_cast<ap_filter_type>(AP_FTYPE_CONNECTION + 4));
+    ap_register_output_filter (ssl_io_filter, ssl_io_filter_output, nullptr,
+                              static_cast<ap_filter_type>(AP_FTYPE_CONNECTION + 5));
 
-    ap_register_input_filter  (ssl_io_buffer, ssl_io_filter_buffer, NULL, AP_FTYPE_PROTOCOL);
+    ap_register_input_filter  (ssl_io_buffer, ssl_io_filter_buffer, nullptr,
+                              static_cast<ap_filter_type>(AP_FTYPE_PROTOCOL));
 
     return;
 }
@@ -2449,9 +2469,9 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
 #endif
     (void)argl;
 
-    if ((ssl = (SSL *)BIO_get_callback_arg(bio)) == NULL)
+    if ((ssl = (SSL *)BIO_get_callback_arg(bio)) == nullptr)
         return rc;
-    if ((c = (conn_rec *)SSL_get_app_data(ssl)) == NULL)
+    if ((c = (conn_rec *)SSL_get_app_data(ssl)) == nullptr)
         return rc;
     s = mySrvFromConn(c);
 
@@ -2478,7 +2498,7 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
 #endif
             const char *dump = "";
             if (APLOG_CS_IS_LEVEL(c, s, APLOG_TRACE7)) {
-                if (argp == NULL)
+                if (argp == nullptr)
                     dump = "(Oops, no memory buffer?)";
                 else if (actual_len > MODSSL_IO_DUMP_MAX)
                     dump = "(BIO dump follows, truncated to "
@@ -2498,7 +2518,7 @@ static long modssl_io_cb(BIO *bio, int cmd, const char *argp,
              * *dump will only be != '\0' if
              * APLOG_CS_IS_LEVEL(c, s, APLOG_TRACE7)
              */
-            if (*dump != '\0' && argp != NULL) {
+            if (*dump != '\0' && argp != nullptr) {
                 int dump_len = (actual_len >= MODSSL_IO_DUMP_MAX
                                        ? MODSSL_IO_DUMP_MAX
                                        : actual_len);
@@ -2524,7 +2544,7 @@ static APR_INLINE void set_bio_callback(BIO *bio, void *arg)
 #else
     BIO_set_callback(bio, modssl_io_cb);
 #endif
-    BIO_set_callback_arg(bio, arg);
+    BIO_set_callback_arg(bio, static_cast<char *>(arg));
 }
 
 void modssl_set_io_callbacks(SSL *ssl, conn_rec *c, server_rec *s)
