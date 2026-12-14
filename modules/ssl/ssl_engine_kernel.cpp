@@ -28,10 +28,58 @@
                                   I couldn't give it up because by that
                                   time I was too famous.''
                                             -- Unknown                */
+
+/* C++, as ssl_util_ssl.cpp: TLS objects are held by bssl::UniquePtr
+ * instead of explicit *_free calls, so this file needs AWS-LC (or
+ * BoringSSL).  The exported functions keep C linkage and their C
+ * signatures.  The SRP callback is left as it was: AWS-LC has no SRP,
+ * so it is not built. */
+
+/* The TLS library headers come first, outside the extern "C" block
+ * below: they contain templates, which cannot have C linkage.  Their
+ * include guards make the later includes from ssl_private.h no-ops. */
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_IS_AWSLC) && !defined(OPENSSL_IS_BORINGSSL)
+#error "ssl_engine_kernel.cpp needs bssl::UniquePtr (AWS-LC or BoringSSL)"
+#endif
+
+#include <openssl/evp.h>
+#include <openssl/mem.h>
+#include <openssl/ssl.h>
+#include <openssl/stack.h>
+#include <openssl/x509.h>
+
+#include <utility>
+
+extern "C" {
 #include "ssl_private.h"
+}
 #include "mod_ssl.h"
 #include "util_md5.h"
 #include "scoreboard.h"
+
+namespace {
+
+/* Replace the connection's reference to the client certificate, which
+ * the connection owns (ssl_engine_io.c drops it when the connection
+ * closes), and forget the DN computed from the old one. */
+void set_client_cert(SSLConnRec *sslconn, bssl::UniquePtr<X509> cert)
+{
+    bssl::UniquePtr<X509> old(sslconn->client_cert);
+    sslconn->client_cert = cert.release();
+    sslconn->client_dn = nullptr;
+}
+
+/* ssl_var_lookup() takes char * for its C signature but never writes
+ * to the name, so a string literal can be passed through it. */
+char *lookup_var(apr_pool_t *p, server_rec *s, conn_rec *c, request_rec *r,
+                 const char *name)
+{
+    return ssl_var_lookup(p, s, c, r, const_cast<char *>(name));
+}
+
+} // namespace
 
 static void ssl_configure_env(request_rec *r, SSLConnRec *sslconn);
 #ifdef HAVE_TLSEXT
@@ -158,7 +206,7 @@ int ssl_hook_ReadReq(request_rec *r)
         return HTTP_SERVICE_UNAVAILABLE;
     }
 
-    if (sslconn->non_ssl_request == NON_SSL_SET_ERROR_MSG) {
+    if (sslconn->non_ssl_request == SSLConnRec::NON_SSL_SET_ERROR_MSG) {
         apr_table_setn(r->notes, "error-notes",
                        "Reason: You're speaking plain HTTP to an SSL-enabled "
                        "server port.<br />\n Instead use the HTTPS scheme to "
@@ -167,7 +215,7 @@ int ssl_hook_ReadReq(request_rec *r)
         /* Now that we have caught this error, forget it. we are done
          * with using SSL on this request.
          */
-        sslconn->non_ssl_request = NON_SSL_OK;
+        sslconn->non_ssl_request = SSLConnRec::NON_SSL_OK;
 
         return HTTP_BAD_REQUEST;
     }
@@ -310,12 +358,11 @@ static void ssl_configure_env(request_rec *r, SSLConnRec *sslconn)
 /* The depth of the certificate chain built for a verification. */
 static int modssl_verified_chain_depth(X509_STORE_CTX *ctx)
 {
-    STACK_OF(X509) *chain = X509_STORE_CTX_get1_chain(ctx);
+    bssl::UniquePtr<STACK_OF(X509)> chain(X509_STORE_CTX_get1_chain(ctx));
     int depth = UNSET;
 
     if (chain) {
-        depth = sk_X509_num(chain) - 1;
-        sk_X509_pop_free(chain, X509_free);
+        depth = sk_X509_num(chain.get()) - 1;
     }
     return depth;
 }
@@ -331,17 +378,20 @@ static int modssl_verified_chain_depth(X509_STORE_CTX *ctx)
 static int modssl_client_chain_depth(SSL *ssl, X509 *cert, int partial)
 {
     X509_STORE *store = SSL_CTX_get_cert_store(SSL_get_SSL_CTX(ssl));
-    X509_STORE_CTX *ctx;
     int depth = UNSET;
 
-    if (!store || !(ctx = X509_STORE_CTX_new())) {
+    if (!store) {
         return UNSET;
     }
-    if (X509_STORE_CTX_init(ctx, store, cert, SSL_get_peer_cert_chain(ssl))
-        && (X509_verify_cert(ctx) > 0 || partial)) {
-        depth = modssl_verified_chain_depth(ctx);
+    bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+    if (!ctx) {
+        return UNSET;
     }
-    X509_STORE_CTX_free(ctx);
+    if (X509_STORE_CTX_init(ctx.get(), store, cert,
+                            SSL_get_peer_cert_chain(ssl))
+        && (X509_verify_cert(ctx.get()) > 0 || partial)) {
+        depth = modssl_verified_chain_depth(ctx.get());
+    }
     ERR_clear_error();
     return depth;
 }
@@ -362,15 +412,17 @@ static int ssl_check_client_chain_depth(request_rec *r, SSLSrvConfigRec *sc,
     int depth = (dc->nVerifyDepth != UNSET)
                 ? dc->nVerifyDepth : sc->server->auth.verify_depth;
     int chain_depth = sslconn->verified_depth;
-    X509 *cert;
 
-    if (verify == SSL_CVERIFY_UNSET || verify == SSL_CVERIFY_NONE
-        || !(cert = SSL_get_peer_certificate(ssl))) {
+    if (verify == SSL_CVERIFY_UNSET || verify == SSL_CVERIFY_NONE) {
+        return OK;
+    }
+    bssl::UniquePtr<X509> cert(SSL_get_peer_certificate(ssl));
+    if (!cert) {
         return OK;
     }
 
     if (chain_depth == UNSET) {
-        chain_depth = modssl_client_chain_depth(ssl, cert,
+        chain_depth = modssl_client_chain_depth(ssl, cert.get(),
                                   verify == SSL_CVERIFY_OPTIONAL_NO_CA);
         /* Not noted from an HTTP/2 secondary connection, which shares the
          * master connection's SSLConnRec with other threads. */
@@ -378,7 +430,6 @@ static int ssl_check_client_chain_depth(request_rec *r, SSLSrvConfigRec *sc,
             sslconn->verified_depth = chain_depth;
         }
     }
-    X509_free(cert);
 
     if (chain_depth == UNSET) {
         ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, APLOGNO(10710)
@@ -403,17 +454,13 @@ static int ssl_check_post_client_verify(request_rec *r, SSLSrvConfigRec *sc,
                                         SSLDirConfigRec *dc, SSLConnRec *sslconn,
                                         SSL *ssl)
 {
-    X509 *cert;
-    
     /*
      * Remember the peer certificate's DN
      */
-    if ((cert = SSL_get_peer_certificate(ssl))) {
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-        }
-        sslconn->client_cert = cert;
-        sslconn->client_dn = NULL;
+    bssl::UniquePtr<X509> cert(SSL_get_peer_certificate(ssl));
+    const bool have_cert = (cert != nullptr);
+    if (cert) {
+        set_client_cert(sslconn, std::move(cert));
     }
     
     /*
@@ -433,7 +480,7 @@ static int ssl_check_post_client_verify(request_rec *r, SSLSrvConfigRec *sc,
         }
 
         if (do_verify) {
-            if (cert == NULL) {
+            if (!have_cert) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, APLOGNO(02263)
                               "Re-negotiation handshake failed: "
                               "Client certificate missing");
@@ -452,15 +499,14 @@ static int ssl_check_post_client_verify(request_rec *r, SSLSrvConfigRec *sc,
 static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirConfigRec *dc,
                                    SSLConnRec *sslconn, SSL *ssl)
 {
-    server_rec *handshakeserver = sslconn ? sslconn->server : NULL;
-    SSLSrvConfigRec *hssc       = handshakeserver? mySrvConfig(handshakeserver) : NULL;
-    SSL_CTX *ctx = ssl ? SSL_get_SSL_CTX(ssl) : NULL;
+    server_rec *handshakeserver = sslconn ? sslconn->server : nullptr;
+    SSLSrvConfigRec *hssc       = handshakeserver? mySrvConfig(handshakeserver) : nullptr;
+    SSL_CTX *ctx = ssl ? SSL_get_SSL_CTX(ssl) : nullptr;
     BOOL renegotiate = FALSE, renegotiate_quick = FALSE;
-    X509 *peercert;
-    X509_STORE *cert_store = NULL;
-    X509_STORE_CTX *cert_store_ctx;
-    STACK_OF(SSL_CIPHER) *cipher_list_old = NULL, *cipher_list = NULL;
-    const SSL_CIPHER *cipher = NULL;
+    X509_STORE *cert_store = nullptr;
+    bssl::UniquePtr<STACK_OF(SSL_CIPHER)> cipher_list_old;
+    STACK_OF(SSL_CIPHER) *cipher_list = nullptr;
+    const SSL_CIPHER *cipher = nullptr;
     int depth, verify_old, verify, n, rc;
     const char *ncipher_suite;
 
@@ -490,7 +536,7 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
     if (r->connection->master) {
         ncipher_suite = (dc->szCipherSuite ? dc->szCipherSuite :
                          (r->server != handshakeserver) ?
-                         sc->server->auth.cipher_suite : NULL);
+                         sc->server->auth.cipher_suite : nullptr);
 
         if (ncipher_suite && (!sslconn->cipher_suite
                               || strcmp(ncipher_suite, sslconn->cipher_suite))) {
@@ -578,7 +624,7 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
      */     
     ncipher_suite = (dc->szCipherSuite? 
                      dc->szCipherSuite : (r->server != handshakeserver)?
-                     sc->server->auth.cipher_suite : NULL);
+                     sc->server->auth.cipher_suite : nullptr);
     
     if (ncipher_suite && (!sslconn->cipher_suite 
                           || strcmp(ncipher_suite, sslconn->cipher_suite))) {
@@ -588,10 +634,10 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
             cipher = SSL_get_current_cipher(ssl);
         }
         else {
-            cipher_list_old = (STACK_OF(SSL_CIPHER) *)SSL_get_ciphers(ssl);
-
-            if (cipher_list_old) {
-                cipher_list_old = sk_SSL_CIPHER_dup(cipher_list_old);
+            /* The C code leaked this copy when it returned early on
+             * a secondary connection or a bad cipher list. */
+            if (STACK_OF(SSL_CIPHER) *current = SSL_get_ciphers(ssl)) {
+                cipher_list_old.reset(sk_SSL_CIPHER_dup(current));
             }
         }
 
@@ -612,10 +658,6 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                           "Unable to reconfigure (per-directory) "
                           "permitted SSL ciphers");
             ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, r->server);
-
-            if (cipher_list_old) {
-                sk_SSL_CIPHER_free(cipher_list_old);
-            }
 
             return HTTP_FORBIDDEN;
         }
@@ -650,16 +692,16 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                 {
                     const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list, n);
 
-                    if (sk_SSL_CIPHER_find(cipher_list_old, value) < 0) {
+                    if (sk_SSL_CIPHER_find(cipher_list_old.get(), value) < 0) {
                         renegotiate = TRUE;
                     }
                 }
 
                 for (n = 0;
-                     !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list_old));
+                     !renegotiate && (n < sk_SSL_CIPHER_num(cipher_list_old.get()));
                      n++)
                 {
-                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old, n);
+                    const SSL_CIPHER *value = sk_SSL_CIPHER_value(cipher_list_old.get(), n);
 
                     if (sk_SSL_CIPHER_find(cipher_list, value) < 0) {
                         renegotiate = TRUE;
@@ -668,10 +710,7 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
             }
         }
 
-        /* cleanup */
-        if (cipher_list_old) {
-            sk_SSL_CIPHER_free(cipher_list_old);
-        }
+        cipher_list_old.reset();
 
         if (renegotiate) {
             if (r->connection->master) {
@@ -760,10 +799,9 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
 
                 if ((dc->nOptions & SSL_OPT_OPTRENEGOTIATE) &&
                     (verify_old == SSL_VERIFY_NONE) &&
-                    ((peercert = SSL_get_peer_certificate(ssl)) != NULL))
+                    bssl::UniquePtr<X509>(SSL_get_peer_certificate(ssl)))
                 {
                     renegotiate_quick = TRUE;
-                    X509_free(peercert);
                 }
 
                 ap_log_rerror(APLOG_MARK, APLOG_DEBUG, 0, r, APLOGNO(02255)
@@ -799,7 +837,7 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                          "'require' and VirtualHost-specific CA certificate "
                          "list is only available to clients with TLS server "
                          "name indication (SNI) support");
-                    SSL_set_verify(ssl, verify_old, NULL);
+                    SSL_set_verify(ssl, verify_old, nullptr);
                     return HTTP_FORBIDDEN;
                 } else
                     /* let it pass, possibly with an "incorrect" peer cert,
@@ -841,7 +879,12 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                       "Requesting connection re-negotiation");
 
         if (renegotiate_quick) {
+            /* The C code leaked the peer certificate when the session
+             * kept its chain, and the stack it made when no certificate
+             * store was found. */
             STACK_OF(X509) *cert_stack;
+            bssl::UniquePtr<STACK_OF(X509)> own_stack;
+            bssl::UniquePtr<X509> peer;
             X509 *cert;
 
             /* perform just a manual re-verification of the peer */
@@ -851,7 +894,8 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
 
             cert_stack = (STACK_OF(X509) *)SSL_get_peer_cert_chain(ssl);
 
-            cert = SSL_get_peer_certificate(ssl);
+            peer.reset(SSL_get_peer_certificate(ssl));
+            cert = peer.get();
 
             if (!cert_stack || (sk_X509_num(cert_stack) == 0)) {
                 if (!cert) {
@@ -866,8 +910,13 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                  * sk_X509_shift-ed the peer cert out of the chain.
                  * we put it back here for the purpose of quick_renegotiation.
                  */
-                cert_stack = sk_X509_new_null();
-                sk_X509_push(cert_stack, cert);
+                own_stack.reset(sk_X509_new_null());
+                if (!own_stack
+                    || !bssl::PushToStack(own_stack.get(),
+                                          bssl::UpRef(peer))) {
+                    return HTTP_FORBIDDEN;
+                }
+                cert_stack = own_stack.get();
             }
 
             if (!(cert_store ||
@@ -883,35 +932,35 @@ static int ssl_hook_Access_classic(request_rec *r, SSLSrvConfigRec *sc, SSLDirCo
                 cert = sk_X509_value(cert_stack, 0);
             }
 
-            cert_store_ctx = X509_STORE_CTX_new();
-            X509_STORE_CTX_init(cert_store_ctx, cert_store, cert, cert_stack);
+            bssl::UniquePtr<X509_STORE_CTX> cert_store_ctx(
+                X509_STORE_CTX_new());
+            if (!cert_store_ctx) {
+                return HTTP_FORBIDDEN;
+            }
+            X509_STORE_CTX_init(cert_store_ctx.get(), cert_store, cert,
+                                cert_stack);
             depth = SSL_get_verify_depth(ssl);
 
             if (depth >= 0) {
-                X509_STORE_CTX_set_depth(cert_store_ctx, depth);
+                X509_STORE_CTX_set_depth(cert_store_ctx.get(), depth);
             }
 
-            X509_STORE_CTX_set_ex_data(cert_store_ctx,
+            X509_STORE_CTX_set_ex_data(cert_store_ctx.get(),
                                        SSL_get_ex_data_X509_STORE_CTX_idx(),
                                        (char *)ssl);
 
-            if (!X509_verify_cert(cert_store_ctx)) {
+            if (!X509_verify_cert(cert_store_ctx.get())) {
                 ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r, APLOGNO(02224)
                               "Re-negotiation verification step failed");
                 ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, r->server);
             }
 
-            SSL_set_verify_result(ssl, X509_STORE_CTX_get_error(cert_store_ctx));
+            SSL_set_verify_result(ssl,
+                                  X509_STORE_CTX_get_error(cert_store_ctx.get()));
             /* ssl_callback_SSLVerify() does not run for this store
              * context, so note the depth of the chain here. */
-            sslconn->verified_depth = modssl_verified_chain_depth(cert_store_ctx);
-            X509_STORE_CTX_cleanup(cert_store_ctx);
-            X509_STORE_CTX_free(cert_store_ctx);
-
-            if (cert_stack != SSL_get_peer_cert_chain(ssl)) {
-                /* we created this ourselves, so free it */
-                sk_X509_pop_free(cert_stack, X509_free);
-            }
+            sslconn->verified_depth =
+                modssl_verified_chain_depth(cert_store_ctx.get());
         }
         else {
             char peekbuf[1];
@@ -1122,7 +1171,7 @@ static int ssl_hook_Access_modern(request_rec *r, SSLSrvConfigRec *sc, SSLDirCon
                 ssl_log_ssl_error(SSLLOG_MARK, APLOG_ERR, r->server);
                 apr_table_setn(r->notes, "error-notes",
                                "Reason: Cannot perform Post-Handshake Authentication.<br />");
-                SSL_set_verify(ssl, vmode_inplace, NULL);
+                SSL_set_verify(ssl, vmode_inplace, nullptr);
                 r->connection->keepalive = AP_CONN_CLOSE;
                 return HTTP_FORBIDDEN;
             }
@@ -1138,7 +1187,7 @@ static int ssl_hook_Access_modern(request_rec *r, SSLSrvConfigRec *sc, SSLDirCon
              * Finally check for acceptable renegotiation results
              */
             if (OK != (rc = ssl_check_post_client_verify(r, sc, dc, sslconn, ssl))) {
-                SSL_set_verify(ssl, vmode_inplace, NULL);
+                SSL_set_verify(ssl, vmode_inplace, nullptr);
                 /* Do not reuse a connection whose per-directory client
                  * verification was not satisfied: a certificate answered
                  * late would otherwise be processed against the next
@@ -1158,7 +1207,7 @@ int ssl_hook_Access(request_rec *r)
     SSLDirConfigRec *dc         = myDirConfig(r);
     SSLSrvConfigRec *sc         = mySrvConfig(r->server);
     SSLConnRec *sslconn         = myConnConfig(r->connection);
-    SSL *ssl                    = sslconn ? sslconn->ssl : NULL;
+    SSL *ssl                    = sslconn ? sslconn->ssl : nullptr;
     apr_array_header_t *requires;
     ssl_require_t *ssl_requires;
     int ok, i, ret;
@@ -1167,7 +1216,7 @@ int ssl_hook_Access(request_rec *r)
      * our master connection might have one. */
     if (!(sslconn && ssl) && r->connection->master) {
         sslconn         = myConnConfig(r->connection->master);
-        ssl             = sslconn ? sslconn->ssl : NULL;
+        ssl             = sslconn ? sslconn->ssl : nullptr;
     }
 
     /*
@@ -1226,7 +1275,7 @@ int ssl_hook_Access(request_rec *r)
 
     if (!r->connection->master) {
         sslconn->client_cert_expected = 0;
-        modssl_set_request_app_data(ssl, NULL);
+        modssl_set_request_app_data(ssl, nullptr);
     }
 
     if (ret != DECLINED) {
@@ -1251,7 +1300,7 @@ int ssl_hook_Access(request_rec *r)
                                    r, (char *)dc->szUserName);
         if (val && val[0]) {
             r->user = val;
-            r->ap_auth_type = "ClientCert";
+            r->ap_auth_type = const_cast<char *>("ClientCert");
         }
         else
             ap_log_rerror(APLOG_MARK, APLOG_WARNING, 0, r, APLOGNO(02227)
@@ -1390,16 +1439,14 @@ int ssl_hook_UserCheck(request_rec *r)
          * (secondary) connection's pool, which the master outlives: compute
          * it into the request pool instead. */
         const X509_NAME *name = X509_get_subject_name(sslconn->client_cert);
-        char *cp = X509_NAME_oneline(name, NULL, 0);
-        clientdn = apr_pstrdup(r->pool, cp);
-        OPENSSL_free(cp);
+        bssl::UniquePtr<char> cp(X509_NAME_oneline(name, nullptr, 0));
+        clientdn = apr_pstrdup(r->pool, cp.get());
     }
     else {
         if (!sslconn->client_dn) {
             const X509_NAME *name = X509_get_subject_name(sslconn->client_cert);
-            char *cp = X509_NAME_oneline(name, NULL, 0);
-            sslconn->client_dn = apr_pstrdup(r->connection->pool, cp);
-            OPENSSL_free(cp);
+            bssl::UniquePtr<char> cp(X509_NAME_oneline(name, nullptr, 0));
+            sslconn->client_dn = apr_pstrdup(r->connection->pool, cp.get());
         }
         clientdn = (char *)sslconn->client_dn;
     }
@@ -1418,8 +1465,8 @@ int ssl_hook_UserCheck(request_rec *r)
     auth_line = apr_pstrcat(r->pool, "Basic ",
                             ap_pbase64encode(r->pool,
                                              apr_pstrcat(r->pool, clientdn,
-                                                         ":password", NULL)),
-                            NULL);
+                                                         ":password", nullptr)),
+                            nullptr);
     apr_table_setn(r->headers_in, "Authorization", auth_line);
 
     ap_log_rerror(APLOG_MARK, APLOG_INFO, 0, r, APLOGNO(02036)
@@ -1486,14 +1533,15 @@ static const char *const ssl_hook_Fixup_vars[] = {
     "SSL_SRP_USER",
     "SSL_SRP_USERINFO",
 #endif
-    NULL
+    nullptr
 };
 
 int ssl_hook_Fixup(request_rec *r)
 {
     SSLDirConfigRec *dc = myDirConfig(r);
     apr_table_t *env = r->subprocess_env;
-    char *var, *val = "";
+    char *var;
+    const char *val = "";
 #ifdef HAVE_TLSEXT
     const char *servername;
 #endif
@@ -1538,12 +1586,12 @@ int ssl_hook_Fixup(request_rec *r)
      * On-demand bloat up the SSI/CGI environment with certificate data
      */
     if (dc->nOptions & SSL_OPT_EXPORTCERTDATA) {
-        val = ssl_var_lookup(r->pool, r->server, r->connection,
+        val = lookup_var(r->pool, r->server, r->connection,
                              r, "SSL_SERVER_CERT");
 
         apr_table_setn(env, "SSL_SERVER_CERT", val);
 
-        val = ssl_var_lookup(r->pool, r->server, r->connection,
+        val = lookup_var(r->pool, r->server, r->connection,
                              r, "SSL_CLIENT_CERT");
 
         apr_table_setn(env, "SSL_CLIENT_CERT", val);
@@ -1579,7 +1627,7 @@ static authz_status ssl_authz_require_ssl_check(request_rec *r,
                                                 const char *require_line,
                                                 const void *parsed)
 {
-    if (modssl_request_is_tls(r, NULL))
+    if (modssl_request_is_tls(r, nullptr))
         return AUTHZ_GRANTED;
     else
         return AUTHZ_DENIED;
@@ -1592,7 +1640,7 @@ static const char *ssl_authz_require_ssl_parse(cmd_parms *cmd,
     if (require_line && require_line[0])
         return "'Require ssl' does not take arguments";
 
-    return NULL;
+    return nullptr;
 }
 
 const authz_provider ssl_authz_provider_require_ssl =
@@ -1616,18 +1664,12 @@ static authz_status ssl_authz_verify_client_check(request_rec *r,
 
     ssl = sslconn->ssl;
 
-    if (sslconn->verify_error == NULL &&
-        sslconn->verify_info == NULL &&
+    if (sslconn->verify_error == nullptr &&
+        sslconn->verify_info == nullptr &&
         SSL_get_verify_result(ssl) == X509_V_OK)
     {
-        X509 *xs = SSL_get_peer_certificate(ssl);
-
-        if (xs) {
-            X509_free(xs);
+        if (bssl::UniquePtr<X509>(SSL_get_peer_certificate(ssl))) {
             return AUTHZ_GRANTED;
-        }
-        else {
-            X509_free(xs);
         }
     }
 
@@ -1641,7 +1683,7 @@ static const char *ssl_authz_verify_client_parse(cmd_parms *cmd,
     if (require_line && require_line[0])
         return "'Require ssl-verify-client' does not take arguments";
 
-    return NULL;
+    return nullptr;
 }
 
 const authz_provider ssl_authz_provider_verify_client =
@@ -1713,8 +1755,8 @@ DH *ssl_callback_TmpDH(SSL *ssl, int export, int keylen)
 int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
 {
     /* Get Apache context back through OpenSSL context */
-    SSL *ssl = X509_STORE_CTX_get_ex_data(ctx,
-                                          SSL_get_ex_data_X509_STORE_CTX_idx());
+    SSL *ssl = static_cast<SSL *>(X509_STORE_CTX_get_ex_data(ctx,
+                                          SSL_get_ex_data_X509_STORE_CTX_idx()));
     conn_rec *conn      = (conn_rec *)SSL_get_app_data(ssl);
     request_rec *r      = (request_rec *)modssl_get_app_data2(ssl);
     server_rec *s       = r ? r->server : mySrvFromConn(conn);
@@ -1749,11 +1791,7 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
                       "Certificate Verification: client certificate "
                       "received when none was expected, rejected");
         X509_STORE_CTX_set_error(ctx, errnum);
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-            sslconn->client_cert = NULL;
-        }
-        sslconn->client_dn = NULL;
+        set_client_cert(sslconn, nullptr);
         sslconn->verify_error = X509_verify_cert_error_string(errnum);
         return FALSE;
     }
@@ -1873,11 +1911,7 @@ int ssl_callback_SSLVerify(int ok, X509_STORE_CTX *ctx)
                           errnum, X509_verify_cert_error_string(errnum));
         }
 
-        if (sslconn->client_cert) {
-            X509_free(sslconn->client_cert);
-            sslconn->client_cert = NULL;
-        }
-        sslconn->client_dn = NULL;
+        set_client_cert(sslconn, nullptr);
         sslconn->verify_error = X509_verify_cert_error_string(errnum);
     }
 
@@ -1969,7 +2003,7 @@ int ssl_callback_proxy_cert(SSL *ssl, X509 **x509, EVP_PKEY **pkey)
                  SSLPROXY_CERT_CB_LOG_FMT "entered",
                  sc->vhost_id);
 
-    certs = (dc && dc->proxy) ? dc->proxy->pkp->certs : NULL;
+    certs = (dc && dc->proxy) ? dc->proxy->pkp->certs : nullptr;
     if (!certs || (sk_X509_INFO_num(certs) <= 0)) {
         ap_log_error(APLOG_MARK, APLOG_WARNING, 0, s, APLOGNO(02268)
                      SSLPROXY_CERT_CB_LOG_FMT
@@ -2236,7 +2270,7 @@ static void log_tracing_state(const SSL *ssl, conn_rec *c,
                       MODSSL_LIBRARY_NAME, SSL_state_string_long(ssl));
     }
     else if (where & SSL_CB_ALERT) {
-        char *str = (where & SSL_CB_READ) ? "read" : "write";
+        const char *str = (where & SSL_CB_READ) ? "read" : "write";
         ap_log_cerror(APLOG_MARK, APLOG_TRACE3, 0, c,
                       "%s: Alert: %s:%s:%s",
                       MODSSL_LIBRARY_NAME, str,
@@ -2264,10 +2298,10 @@ static void log_tracing_state(const SSL *ssl, conn_rec *c,
     if (where & SSL_CB_HANDSHAKE_DONE) {
         ap_log_cerror(APLOG_MARK, APLOG_DEBUG, 0, c, APLOGNO(02041)
                       "Protocol: %s, Cipher: %s (%s/%s bits)",
-                      ssl_var_lookup(NULL, s, c, NULL, "SSL_PROTOCOL"),
-                      ssl_var_lookup(NULL, s, c, NULL, "SSL_CIPHER"),
-                      ssl_var_lookup(NULL, s, c, NULL, "SSL_CIPHER_USEKEYSIZE"),
-                      ssl_var_lookup(NULL, s, c, NULL, "SSL_CIPHER_ALGKEYSIZE"));
+                      lookup_var(nullptr, s, c, nullptr, "SSL_PROTOCOL"),
+                      lookup_var(nullptr, s, c, nullptr, "SSL_CIPHER"),
+                      lookup_var(nullptr, s, c, nullptr, "SSL_CIPHER_USEKEYSIZE"),
+                      lookup_var(nullptr, s, c, nullptr, "SSL_CIPHER_ALGKEYSIZE"));
     }
 }
 
@@ -2283,7 +2317,7 @@ void ssl_callback_Info(const SSL *ssl, int where, int rc)
     server_rec *s;
 
     /* Retrieve the conn_rec and the associated SSLConnRec. */
-    if ((c = (conn_rec *)SSL_get_app_data((SSL *)ssl)) == NULL) {
+    if ((c = (conn_rec *)SSL_get_app_data((SSL *)ssl)) == nullptr) {
         return;
     }
 
@@ -2296,7 +2330,7 @@ void ssl_callback_Info(const SSL *ssl, int where, int rc)
     {
         SSLConnRec *sslconn;
 
-        if ((sslconn = myConnConfig(c)) == NULL) {
+        if ((sslconn = myConnConfig(c)) == nullptr) {
             return;
         }
 
@@ -2333,20 +2367,25 @@ static apr_status_t set_challenge_creds(conn_rec *c, const char *servername,
 {
     SSLConnRec *sslcon = myConnConfig(c);
     apr_status_t rv = APR_SUCCESS;
-    int our_data = 0;
-    
+    /* Set when the certificate and key are read from PEM here, rather
+     * than lent by the caller. */
+    bssl::UniquePtr<X509> own_cert;
+    bssl::UniquePtr<EVP_PKEY> own_key;
+
     sslcon->service_unavailable = 1;
     if (cert_pem) {
-        cert = NULL;
-        key = NULL;
-        our_data = 1;
-        
-        rv = modssl_read_cert(c->pool, cert_pem, key_pem, NULL, NULL, &cert, &key);
+        cert = nullptr;
+        key = nullptr;
+
+        rv = modssl_read_cert(c->pool, cert_pem, key_pem, nullptr, nullptr,
+                              &cert, &key);
+        own_cert.reset(cert);
+        own_key.reset(key);
         if (rv != APR_SUCCESS) {
             ap_log_cerror(APLOG_MARK, APLOG_WARNING, 0, c, APLOGNO(10266)
                           "Failed to parse PEM of challenge certificate %s",
                           servername);
-            goto cleanup;
+            return rv;
         }
     }
     
@@ -2354,30 +2393,24 @@ static apr_status_t set_challenge_creds(conn_rec *c, const char *servername,
         ap_log_cerror(APLOG_MARK, APLOG_WARNING, 0, c, APLOGNO(10086)
                       "Failed to configure challenge certificate %s",
                       servername);
-        rv = APR_EGENERAL;
-        goto cleanup;
+        return APR_EGENERAL;
     }
     
     if (!SSL_use_PrivateKey(ssl, key)) {
         ap_log_cerror(APLOG_MARK, APLOG_WARNING, 0, c, APLOGNO(10087)
                       "error '%s' using Challenge key: %s",
-                      ERR_error_string(ERR_peek_last_error(), NULL), 
+                      ERR_error_string(ERR_peek_last_error(), nullptr), 
                       servername);
-        rv = APR_EGENERAL;
-        goto cleanup;
+        return APR_EGENERAL;
     }
     
     if (SSL_check_private_key(ssl) < 1) {
         ap_log_cerror(APLOG_MARK, APLOG_WARNING, 0, c, APLOGNO(10088)
                       "Challenge certificate and private key %s "
                       "do not match", servername);
-        rv = APR_EGENERAL;
-        goto cleanup;
+        return APR_EGENERAL;
     }
-    
-cleanup:
-    if (our_data && cert) X509_free(cert);
-    if (our_data && key) EVP_PKEY_free(key);
+
     return rv;
 }
   
@@ -2448,7 +2481,7 @@ static apr_status_t init_vhost(conn_rec *c, SSL *ssl, const char *servername)
 int ssl_callback_ServerNameIndication(SSL *ssl, int *al, void *arg)
 {
     conn_rec *c = (conn_rec *)SSL_get_app_data(ssl);
-    apr_status_t status = init_vhost(c, ssl, NULL);
+    apr_status_t status = init_vhost(c, ssl, nullptr);
     
     return (status == APR_SUCCESS)? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
 }
@@ -2459,7 +2492,7 @@ int ssl_callback_ServerNameIndication(SSL *ssl, int *al, void *arg)
  */
 int ssl_callback_ClientHello(SSL *ssl, int *al, void *arg)
 {
-    char *servername = NULL;
+    char *servername = nullptr;
     conn_rec *c = (conn_rec *)SSL_get_app_data(ssl);
     const unsigned char *pos;
     size_t len, remaining;
@@ -2525,7 +2558,7 @@ static int ssl_find_vhost(void *servername, conn_rec *c, server_rec *s)
     BOOL found;
     SSLConnRec *sslcon;
 
-    found = ssl_util_vhost_matches(servername, s);
+    found = ssl_util_vhost_matches(static_cast<const char *>(servername), s);
 
     /* set SSL_CTX (if matched) */
     sslcon = myConnConfig(c);
@@ -2590,7 +2623,7 @@ static int ssl_find_vhost(void *servername, conn_rec *c, server_rec *s)
         sslcon->service_unavailable = sc->server->pks? 
             sc->server->pks->service_unavailable : 0; 
         
-        ap_update_child_status_from_server(c->sbh, SERVER_BUSY_READ, c, s);
+        ap_update_child_status_from_server(static_cast<ap_sb_handle_t *>(c->sbh), SERVER_BUSY_READ, c, s);
 
         /*
          * There is one special filter callback, which is set
@@ -2637,7 +2670,7 @@ int ssl_callback_SessionTicket(SSL *ssl,
          * see s3_srvr.c:ssl3_send_newsession_ticket()
          */
 
-        if (ticket_key == NULL) {
+        if (ticket_key == nullptr) {
             /* should never happen, but better safe than sorry */
             return -1;
         }
@@ -2646,12 +2679,12 @@ int ssl_callback_SessionTicket(SSL *ssl,
         if (RAND_bytes(iv, EVP_MAX_IV_LENGTH) != 1) {
             return -1;
         }
-        EVP_EncryptInit_ex(cipher_ctx, EVP_aes_128_cbc(), NULL,
+        EVP_EncryptInit_ex(cipher_ctx, EVP_aes_128_cbc(), nullptr,
                            ticket_key->aes_key, iv);
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
         HMAC_Init_ex(hmac_ctx, ticket_key->hmac_secret, 16,
-                     tlsext_tick_md(), NULL);
+                     tlsext_tick_md(), nullptr);
 #else
         EVP_MAC_CTX_set_params(mac_ctx, ticket_key->mac_params);
 #endif
@@ -2669,16 +2702,16 @@ int ssl_callback_SessionTicket(SSL *ssl,
          */
 
         /* check key name */
-        if (ticket_key == NULL || memcmp(keyname, ticket_key->key_name, 16)) {
+        if (ticket_key == nullptr || memcmp(keyname, ticket_key->key_name, 16)) {
             return 0;
         }
 
-        EVP_DecryptInit_ex(cipher_ctx, EVP_aes_128_cbc(), NULL,
+        EVP_DecryptInit_ex(cipher_ctx, EVP_aes_128_cbc(), nullptr,
                            ticket_key->aes_key, iv);
 
 #if OPENSSL_VERSION_NUMBER < 0x30000000L
         HMAC_Init_ex(hmac_ctx, ticket_key->hmac_secret, 16,
-                     tlsext_tick_md(), NULL);
+                     tlsext_tick_md(), nullptr);
 #else
         EVP_MAC_CTX_set_params(mac_ctx, ticket_key->mac_params);
 #endif
@@ -2723,7 +2756,7 @@ int ssl_callback_alpn_select(SSL *ssl,
 
     /* If the connection object is not available,
      * then there's nothing for us to do. */
-    if (c == NULL) {
+    if (c == nullptr) {
         return SSL_TLSEXT_ERR_OK;
     }
     sslconn = myConnConfig(c);
@@ -2754,9 +2787,9 @@ int ssl_callback_alpn_select(SSL *ssl,
      * they callback the SNI. We need to make sure that we know which vhost
      * we are dealing with so we respect the correct protocols.
      */
-    init_vhost(c, ssl, NULL);
+    init_vhost(c, ssl, nullptr);
     
-    proposed = ap_select_protocol(c, NULL, sslconn->server, client_protos);
+    proposed = ap_select_protocol(c, nullptr, sslconn->server, client_protos);
     if (!proposed) {
         proposed = ap_get_protocol(c);
     }
@@ -2773,7 +2806,7 @@ int ssl_callback_alpn_select(SSL *ssl,
     if (strcmp(proposed, ap_get_protocol(c))) {
         apr_status_t status;
         
-        status = ap_switch_protocol(c, NULL, sslconn->server, proposed);
+        status = ap_switch_protocol(c, nullptr, sslconn->server, proposed);
         if (status != APR_SUCCESS) {
             ap_log_cerror(APLOG_MARK, APLOG_ERR, status, c,
                           APLOGNO(02908) "protocol switch to '%s' failed",
@@ -2814,11 +2847,11 @@ int ssl_callback_SRPServerParams(SSL *ssl, int *ad, void *arg)
     char *username = SSL_get_srp_username(ssl);
     SRP_user_pwd *u;
 
-    if (username == NULL
+    if (username == nullptr
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
-        || (u = SRP_VBASE_get_by_user(mctx->srp_vbase, username)) == NULL) {
+        || (u = SRP_VBASE_get_by_user(mctx->srp_vbase, username)) == nullptr) {
 #else
-        || (u = SRP_VBASE_get1_by_user(mctx->srp_vbase, username)) == NULL) {
+        || (u = SRP_VBASE_get1_by_user(mctx->srp_vbase, username)) == nullptr) {
 #endif
         *ad = SSL_AD_UNKNOWN_PSK_IDENTITY;
         return SSL3_AL_FATAL;
@@ -2847,7 +2880,7 @@ int ssl_callback_SRPServerParams(SSL *ssl, int *ad, void *arg)
 /* Callback used with SSL_CTX_set_keylog_callback. */
 void modssl_callback_keylog(const SSL *ssl, const char *line)
 {
-    conn_rec *conn = SSL_get_app_data(ssl);
+    conn_rec *conn = static_cast<conn_rec *>(SSL_get_app_data(ssl));
     SSLSrvConfigRec *sc = mySrvConfig(conn->base_server);
 
     if (sc && sc->mc->keylog_file) {
