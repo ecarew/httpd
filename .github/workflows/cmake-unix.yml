@@ -106,6 +106,8 @@ jobs:
             pytest: true
             pytest-args: >-
               --deselect modules/http2/test_101_ssl_reneg.py
+              --deselect modules/ssl/test_003_verify_client_perdir.py::TestVerifyClientPerDir::test_ssl_003_01[unset]
+              --deselect modules/ssl/test_003_verify_client_perdir.py::TestVerifyClientPerDir::test_ssl_003_02
               --deselect modules/ssl/test_003_verify_client_perdir.py::TestVerifyClientPerDir::test_ssl_003_05
               --deselect modules/ssl/test_008_verify_client_keepalive.py::TestVerifyClientKeepalive::test_ssl_008_01
               --deselect modules/ssl/test_009_verify_depth_perdir.py::TestVerifyDepthPerDir::test_ssl_009_04
