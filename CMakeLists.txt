@@ -633,7 +633,7 @@ SET(mod_ssl_extra_sources
   modules/ssl/ssl_engine_config.c
   modules/ssl/ssl_engine_init.c      modules/ssl/ssl_engine_io.c
   modules/ssl/ssl_engine_kernel.c    modules/ssl/ssl_engine_log.c
-  modules/ssl/ssl_engine_mutex.c     modules/ssl/ssl_engine_ocsp.c
+  modules/ssl/ssl_engine_mutex.c     modules/ssl/ssl_engine_ocsp.cpp
   modules/ssl/ssl_engine_pphrase.c   modules/ssl/ssl_engine_rand.c
   modules/ssl/ssl_engine_vars.c      modules/ssl/ssl_scache.c
   modules/ssl/ssl_util.c             modules/ssl/ssl_util_ocsp.cpp
