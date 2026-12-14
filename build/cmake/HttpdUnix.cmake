@@ -127,7 +127,12 @@ httpd_config_query(APR_CFLAGS ${APR_CONFIG} --cflags)
 httpd_config_query(APR_INCLUDES ${APR_CONFIG} --includes)
 httpd_config_query(APR_LIBS ${APR_CONFIG} --link-ld --libs)
 httpd_config_query(APU_INCLUDES ${APU_CONFIG} --includes)
-httpd_config_query(APU_LIBS ${APU_CONFIG} --link-ld --libs)
+# --avoid-ldap, as configure.in does: the LDAP libraries go only to
+# mod_ldap and mod_authnz_ldap (--ldap-libs, HttpdModuleDeps.cmake).
+# Linked into httpd itself, libldap brings its TLS library into every
+# process; on Ubuntu that is the system OpenSSL, whose symbols then win
+# over the TLS library mod_ssl was built with.
+httpd_config_query(APU_LIBS ${APU_CONFIG} --avoid-ldap --link-ld --libs)
 
 # Some apr-util builds (Homebrew's) report the -I/-L paths of the OpenSSL
 # they were built with.  httpd needs none of them, and they would come
