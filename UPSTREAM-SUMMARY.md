@@ -48,6 +48,21 @@ AWS-LC CI job:
 `pr12355.t`, `pr43738.t`, `t/security/CVE-2009-3555.t` and
 `CVE-2019-0215.t`.
 
+**OCSP stapling is not built with AWS-LC.** mod_ssl defines
+`HAVE_OCSP_STAPLING` only if `SSL_CTX_set_tlsext_status_cb` is a macro,
+and AWS-LC declares it as a function. So with AWS-LC the stapling code
+is compiled out: the `SSLUseStapling` and `SSLStapling*` directives do
+not exist (a config using them fails to start), and mod_md's
+`MDStapling` has no effect, because mod_ssl installs the hook it uses
+only in that code. The fork leaves it this way and treats stapling as
+legacy (decided 2026-12-14): the CA/Browser Forum made OCSP optional for
+CAs and CRLs mandatory (ballot SC-063, 2023), Let's Encrypt shut its
+OCSP service down on 2025-08-06, and AWS-LC's header calls the
+server-side status callback a compatibility interface. Checking client
+certificates against an OCSP responder (`SSLOCSPEnable`) is separate and
+works with AWS-LC, which, unlike BoringSSL, has the OCSP API;
+`t/ssl/ocsp.t` passes.
+
 **Warnings with AWS-LC:** none since `4e33e70536` (checked on macOS with
 Homebrew `aws-lc` 5.16.0 and OpenSSL 3.5.10; the perl framework passes
 with both). The AWS-LC CI jobs still build without
